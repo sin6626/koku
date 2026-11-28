@@ -73,9 +73,10 @@ func (e UsageEvent) TotalTokens() int64 {
 
 // QueryFilter controls dashboard aggregation queries.
 type QueryFilter struct {
-	Range    TimeRange
-	Provider Provider // empty means all providers
-	Now      time.Time
+	Range       TimeRange
+	Provider    Provider // empty means all providers
+	ProjectName string   // optional: filter summary, trend, and models by one project
+	Now         time.Time
 }
 
 // ProviderSummary aggregates token and cost totals for a single provider.

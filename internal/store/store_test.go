@@ -23,10 +23,14 @@ func TestStoreIncrementalAppendTruncateReplaceAndArchive(t *testing.T) {
 		AntigravityBrainDir: filepath.Join(tmp, "ag-brain"),
 	}
 
-	// 1. Seed initial Claude, Codex, and Antigravity files
+	// 1. Seed initial Claude (main + subagent), Codex, and Antigravity files
 	claudeFile := filepath.Join(sources.ClaudeProjectsDir, "-Users-sin-Documents-Project-SinProject-koku", "s1.jsonl")
 	mustWrite(t, claudeFile,
 		`{"type":"assistant","uuid":"u1","sessionId":"s1","cwd":"/Users/sin/Documents/Project/SinProject/koku","timestamp":"2026-11-28T09:00:00Z","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":100,"output_tokens":50,"cache_read_input_tokens":500,"cache_creation_input_tokens":200}}}`+"\n",
+	)
+	claudeSubFile := filepath.Join(sources.ClaudeProjectsDir, "-Users-sin-Documents-Project-SinProject-koku", "s1", "subagents", "agent-a1.jsonl")
+	mustWrite(t, claudeSubFile,
+		`{"type":"assistant","uuid":"u-sub","sessionId":"s1","isSidechain":true,"timestamp":"2026-11-28T09:05:00Z","message":{"id":"m_sub1","model":"claude-opus-5-5","usage":{"input_tokens":10,"output_tokens":40,"cache_read_input_tokens":100,"cache_creation_input_tokens":50}}}`+"\n",
 	)
 
 	codexFile := filepath.Join(sources.CodexSessionsDir, "2026", "11", "28", "rollout-c1.jsonl")
@@ -55,17 +59,17 @@ func TestStoreIncrementalAppendTruncateReplaceAndArchive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ScanIncremental #1: %v", err)
 	}
-	if m1.FilesScanned != 3 || m1.FilesUpdated != 3 || m1.FilesSkipped != 0 || m1.TotalEvents != 3 {
+	if m1.FilesScanned != 4 || m1.FilesUpdated != 4 || m1.FilesSkipped != 0 || m1.TotalEvents != 4 {
 		t.Fatalf("unexpected scan #1 meta: %+v", m1)
 	}
 
-	// Second scan with no changes -> all 3 files must be skipped
+	// Second scan with no changes -> all 4 files must be skipped
 	m2, err := st.ScanIncremental(ctx)
 	if err != nil {
 		t.Fatalf("ScanIncremental #2: %v", err)
 	}
-	if m2.FilesSkipped != 3 || m2.FilesUpdated != 0 {
-		t.Fatalf("expected 3 skipped, got: %+v", m2)
+	if m2.FilesSkipped != 4 || m2.FilesUpdated != 0 {
+		t.Fatalf("expected 4 skipped, got: %+v", m2)
 	}
 
 	// 2. Append a partial (unterminated) line + then complete it to verify offset safety
@@ -75,7 +79,7 @@ func TestStoreIncrementalAppendTruncateReplaceAndArchive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ScanIncremental partial: %v", err)
 	}
-	if m3.TotalEvents != 3 {
+	if m3.TotalEvents != 4 {
 		t.Fatalf("partial line must not emit event; total=%d", m3.TotalEvents)
 	}
 
@@ -84,7 +88,7 @@ func TestStoreIncrementalAppendTruncateReplaceAndArchive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ScanIncremental completed line: %v", err)
 	}
-	if m4.TotalEvents != 4 {
+	if m4.TotalEvents != 5 {
 		t.Fatalf("completed line must emit 1 event; total=%d", m4.TotalEvents)
 	}
 
@@ -100,8 +104,8 @@ func TestStoreIncrementalAppendTruncateReplaceAndArchive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ScanIncremental after archive: %v", err)
 	}
-	if m5.TotalEvents != 4 {
-		t.Fatalf("archive move duplicated or lost events: total=%d, want 4", m5.TotalEvents)
+	if m5.TotalEvents != 5 {
+		t.Fatalf("archive move duplicated or lost events: total=%d, want 5", m5.TotalEvents)
 	}
 
 	// 4. Replace Antigravity file with smaller content (truncate/rewrite) -> old event replaced cleanly
@@ -117,19 +121,30 @@ func TestStoreIncrementalAppendTruncateReplaceAndArchive(t *testing.T) {
 		t.Fatalf("Query today: %v", err)
 	}
 	// Expected tokens:
-	// Claude: (100+50+500+200) + (50+25) = 925
+	// Claude main: (100+50+500+200) + (50+25) = 925
+	// Claude subagent: 10+40+100+50 = 200 (mapped to koku via ancestor dir)
 	// Codex: 600 + 400 + 100 = 1100
 	// Antigravity (after rewrite): 10 + 20 + 5 = 35
-	// Grand total = 2060
-	if data.Summary.TotalTokens != 2060 {
-		t.Fatalf("Summary.TotalTokens = %d, want 2060 (byProvider=%+v)", data.Summary.TotalTokens, data.Summary.ByProvider)
+	// Grand total = 2260
+	if data.Summary.TotalTokens != 2260 {
+		t.Fatalf("Summary.TotalTokens = %d, want 2260 (byProvider=%+v)", data.Summary.TotalTokens, data.Summary.ByProvider)
 	}
 	if len(data.Trend) != 24 {
 		t.Fatalf("today trend buckets = %d, want 24", len(data.Trend))
 	}
 	// 09:00 UTC == 17:00 CST (+08:00)
-	if data.Trend[17].TotalTokens != 2060 {
-		t.Fatalf("Trend[17].TotalTokens = %d, want 2060", data.Trend[17].TotalTokens)
+	if data.Trend[17].TotalTokens != 2260 {
+		t.Fatalf("Trend[17].TotalTokens = %d, want 2260", data.Trend[17].TotalTokens)
+	}
+
+	// Project filter check: filtering by "koku" should include both main (925) and subagent (200) = 1125,
+	// while still returning all projects in Projects list for switching.
+	kokuOnly, err := st.Query(ctx, model.QueryFilter{Range: model.RangeToday, ProjectName: "koku", Now: now})
+	if err != nil {
+		t.Fatalf("Query project koku: %v", err)
+	}
+	if kokuOnly.Summary.TotalTokens != 1125 || len(kokuOnly.Projects) < 2 {
+		t.Fatalf("unexpected project filter result: total=%d projects=%d", kokuOnly.Summary.TotalTokens, len(kokuOnly.Projects))
 	}
 
 	// Provider filter check
@@ -149,8 +164,8 @@ func TestStoreIncrementalAppendTruncateReplaceAndArchive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Query all after ForceFullRescan: %v", err)
 	}
-	if fullData.Summary.TotalTokens != 2060 {
-		t.Fatalf("after ForceFullRescan total = %d, want 2060", fullData.Summary.TotalTokens)
+	if fullData.Summary.TotalTokens != 2260 {
+		t.Fatalf("after ForceFullRescan total = %d, want 2260", fullData.Summary.TotalTokens)
 	}
 }
 

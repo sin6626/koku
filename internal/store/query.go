@@ -25,7 +25,10 @@ func (s *Store) Query(ctx context.Context, filter model.QueryFilter) (model.Dash
 
 	startDay, startUnix, endUnix := s.computeWindow(filter.Range, nowLocal)
 
-	where, args := buildWhereClause(filter.Provider, startDay, startUnix, endUnix)
+	where, args := buildWhereClause(filter.Provider, filter.ProjectName, startDay, startUnix, endUnix)
+	// Project ranking ignores filter.ProjectName so users can still see and switch
+	// between sibling repositories while inspecting one project.
+	projWhere, projArgs := buildWhereClause(filter.Provider, "", startDay, startUnix, endUnix)
 
 	summary, err := s.querySummary(ctx, where, args)
 	if err != nil {
@@ -37,7 +40,14 @@ func (s *Store) Query(ctx context.Context, filter model.QueryFilter) (model.Dash
 		return model.DashboardData{}, err
 	}
 
-	projects, err := s.queryProjects(ctx, where, args, summary.TotalTokens)
+	projGrandTotal := summary.TotalTokens
+	if filter.ProjectName != "" {
+		allProjSummary, err := s.querySummary(ctx, projWhere, projArgs)
+		if err == nil {
+			projGrandTotal = allProjSummary.TotalTokens
+		}
+	}
+	projects, err := s.queryProjects(ctx, projWhere, projArgs, projGrandTotal)
 	if err != nil {
 		return model.DashboardData{}, err
 	}
@@ -75,7 +85,7 @@ func (s *Store) computeWindow(r model.TimeRange, nowLocal time.Time) (startDay s
 	}
 }
 
-func buildWhereClause(provider model.Provider, startDay string, startUnix, endUnix int64) (string, []any) {
+func buildWhereClause(provider model.Provider, projectName, startDay string, startUnix, endUnix int64) (string, []any) {
 	var conds []string
 	var args []any
 	if startDay != "" {
@@ -93,6 +103,10 @@ func buildWhereClause(provider model.Provider, startDay string, startUnix, endUn
 	if provider != "" {
 		conds = append(conds, "provider = ?")
 		args = append(args, string(provider))
+	}
+	if projectName != "" {
+		conds = append(conds, "project_name = ?")
+		args = append(args, projectName)
 	}
 	if len(conds) == 0 {
 		return "", nil

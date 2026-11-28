@@ -32,8 +32,10 @@ type Table struct {
 // DefaultTable returns the built-in official USD / 1M tokens pricing table.
 func DefaultTable() *Table {
 	raw := map[string]Rate{
-		// Claude family (official Anthropic pricing; 5.x preview mapped to same tier)
-		"claude-opus-5":      {InputPerM: 15.0, OutputPerM: 75.0, CacheReadPerM: 1.50, CacheWritePerM: 18.75, Estimated: true},
+		// Claude family (official Anthropic pricing; 5.x mapped to current generation tier)
+		"claude-opus-5":      {InputPerM: 5.0, OutputPerM: 25.0, CacheReadPerM: 0.50, CacheWritePerM: 6.25, Estimated: true},
+		"claude-opus-4-6":    {InputPerM: 5.0, OutputPerM: 25.0, CacheReadPerM: 0.50, CacheWritePerM: 6.25},
+		"claude-opus-4-5":    {InputPerM: 5.0, OutputPerM: 25.0, CacheReadPerM: 0.50, CacheWritePerM: 6.25},
 		"claude-opus-4":      {InputPerM: 15.0, OutputPerM: 75.0, CacheReadPerM: 1.50, CacheWritePerM: 18.75},
 		"claude-3-opus":      {InputPerM: 15.0, OutputPerM: 75.0, CacheReadPerM: 1.50, CacheWritePerM: 18.75},
 		"claude-sonnet-5":    {InputPerM: 3.0, OutputPerM: 15.0, CacheReadPerM: 0.30, CacheWritePerM: 3.75, Estimated: true},
@@ -41,7 +43,8 @@ func DefaultTable() *Table {
 		"claude-3-7-sonnet":  {InputPerM: 3.0, OutputPerM: 15.0, CacheReadPerM: 0.30, CacheWritePerM: 3.75},
 		"claude-3-5-sonnet":  {InputPerM: 3.0, OutputPerM: 15.0, CacheReadPerM: 0.30, CacheWritePerM: 3.75},
 		"claude-fable-5":     {InputPerM: 3.0, OutputPerM: 15.0, CacheReadPerM: 0.30, CacheWritePerM: 3.75, Estimated: true},
-		"claude-haiku-5":     {InputPerM: 0.80, OutputPerM: 4.0, CacheReadPerM: 0.08, CacheWritePerM: 1.00, Estimated: true},
+		"claude-haiku-5":     {InputPerM: 1.0, OutputPerM: 5.0, CacheReadPerM: 0.10, CacheWritePerM: 1.25, Estimated: true},
+		"claude-haiku-4-5":   {InputPerM: 1.0, OutputPerM: 5.0, CacheReadPerM: 0.10, CacheWritePerM: 1.25},
 		"claude-haiku-4":     {InputPerM: 0.80, OutputPerM: 4.0, CacheReadPerM: 0.08, CacheWritePerM: 1.00},
 		"claude-3-5-haiku":   {InputPerM: 0.80, OutputPerM: 4.0, CacheReadPerM: 0.08, CacheWritePerM: 1.00},
 		"claude-3-haiku":     {InputPerM: 0.25, OutputPerM: 1.25, CacheReadPerM: 0.03, CacheWritePerM: 0.30},

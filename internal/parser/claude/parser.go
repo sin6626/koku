@@ -62,7 +62,7 @@ func ParseFile(path string, offset int64, stateJSON string, prices *pricing.Tabl
 	if st.SessionID == "" {
 		st.SessionID = strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	}
-	fallbackProjectDir := filepath.Base(filepath.Dir(path))
+	fallbackProjectDir := inferClaudeProjectDir(path)
 
 	// Deduplicate streaming updates within the same batch while preserving order.
 	eventIndex := make(map[string]int)
@@ -160,6 +160,25 @@ func ParseFile(path string, offset int64, stateJSON string, prices *pricing.Tabl
 		NextOffset: nextOffset,
 		StateJSON:  string(nextStateBytes),
 	}, err
+}
+
+func inferClaudeProjectDir(path string) string {
+	dir := filepath.Dir(path)
+	for i := 0; i < 4; i++ {
+		base := filepath.Base(dir)
+		if base == "" || base == "." || base == "/" {
+			break
+		}
+		if strings.HasPrefix(base, "-") {
+			return base
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	return filepath.Base(filepath.Dir(path))
 }
 
 func parseTimestamp(s string) (time.Time, bool) {

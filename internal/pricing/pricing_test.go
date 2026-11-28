@@ -46,15 +46,15 @@ func TestDefaultTableCoversRealModels(t *testing.T) {
 
 func TestCostAndCacheSaved(t *testing.T) {
 	tbl := DefaultTable()
-	// claude-opus-5-5: Input $15, Output $75, CacheRead $1.50, CacheWrite $18.75 per 1M
+	// claude-opus-5-5: Input $5, Output $25, CacheRead $0.50, CacheWrite $6.25 per 1M
 	cost := tbl.CostUSD("claude-opus-5-5", 1_000_000, 100_000, 2_000_000, 500_000)
-	want := 15.0 + 7.5 + 3.0 + 9.375
+	want := 5.0 + 2.5 + 1.0 + 3.125
 	if math.Abs(cost-want) > 1e-9 {
 		t.Fatalf("CostUSD = %.6f, want %.6f", cost, want)
 	}
 
 	saved := tbl.CacheSavedUSD("claude-opus-5-5", 2_000_000)
-	wantSaved := 2.0 * (15.0 - 1.50)
+	wantSaved := 2.0 * (5.0 - 0.50)
 	if math.Abs(saved-wantSaved) > 1e-9 {
 		t.Fatalf("CacheSavedUSD = %.6f, want %.6f", saved, wantSaved)
 	}

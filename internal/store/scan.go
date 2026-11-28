@@ -135,9 +135,9 @@ func (s *Store) scanClaude(ctx context.Context, prev map[string]fileStateRow) pr
 	if s.sources.ClaudeProjectsDir == "" {
 		return out
 	}
-	pattern := filepath.Join(s.sources.ClaudeProjectsDir, "*", "*.jsonl")
-	files, err := filepath.Glob(pattern)
-	if err != nil {
+	// Recursively include both top-level session JSONLs and nested subagents/*.jsonl.
+	files := collectJSONLRecursive(s.sources.ClaudeProjectsDir)
+	if len(files) == 0 {
 		return out
 	}
 

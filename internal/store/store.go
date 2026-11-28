@@ -17,7 +17,7 @@ import (
 
 // SchemaVersion increments whenever parser semantics or SQLite schema change,
 // triggering an automatic clean rebuild of the local cache on next startup.
-const SchemaVersion = "1"
+const SchemaVersion = "3"
 
 // SourcePaths defines all local log roots scanned by Koku.
 type SourcePaths struct {
