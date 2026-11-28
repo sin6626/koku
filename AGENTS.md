@@ -21,6 +21,20 @@
    - 使用 Conventional Commits 格式，描述信息使用中文。
    - 个人项目**不添加** `Co-Authored-By` 共同作者署名。
 
+## 开发环境与构建约束（Phase 0/1 已核实）
+
+- **Go 工具链**：Homebrew 安装 `go1.27.4 darwin/arm64`（`/opt/homebrew/bin/go`），满足 `github.com/egoist/mygo@v0.10.0`（声明 `go 1.27.3`）要求。
+- **核心依赖**：`github.com/egoist/mygo v0.10.0`（纯 Go `purego` 调 Metal / AppKit）+ `modernc.org/sqlite v1.63.0`（纯 Go SQLite），全程保持 `CGO_ENABLED=0`。
+- **打包配置**：根目录 `mygo.json`（`identifier: com.sin6626.koku`，`icon: assets/icon/koku-icon-1024.png`，`main: ./cmd/koku`），可通过 `go run github.com/egoist/mygo/cmd/mygo build` 构建 `.app` 与 `.dmg`。
+- **零后台与主题 API**：
+  - 零后台：注册 `mygo.App.OnWindowAllClosed(func() { mygo.App.Quit() })` 确保关窗即彻底退出。
+  - 双主题：`mygo.Theme.SetSource(mygo.ThemeSystem | mygo.ThemeLight | mygo.ThemeDark)` + `mygo.Theme.IsDark()` + `ui.Context.SetTheme(...)`。
+- **关键数据语义约定**：
+  - `UsageEvent` 统一口径：`InputTokens` 为**非缓存输入**，`TotalTokens = Input + Output + CacheRead + CacheWrite`（`ReasoningTokens` 属于 `OutputTokens` 子项，不重复叠加）。
+  - **Codex** 原始 `input_tokens` 包含 `cached_input_tokens`，解析器自动扣除 `cached_input_tokens` 避免双计。
+  - **Antigravity** 除 `transcript.jsonl` 外，已支持纯 Go protobuf wire 解码只读补解缺失 transcript 的 `~/.gemini/antigravity-cli/conversations/*.db` 与 `~/.gemini/antigravity/conversations/*.db`（静态库使用 `immutable=1`，含活跃 `-wal` 时拷贝只读快照，绝不触碰目标文件）。
+  - **校验命令**：`CGO_ENABLED=0 go test ./...`、`CGO_ENABLED=0 go build ./...`、`CGO_ENABLED=0 go run ./cmd/koku-check`。
+
 ## 资产目录
 
 - `assets/icon/koku-icon-1024.png`：方案 D 定稿 1024×1024 PNG 应用图标。
