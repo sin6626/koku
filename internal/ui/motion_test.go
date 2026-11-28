@@ -289,7 +289,7 @@ func TestDashboardMotionInteractionsAndIdleRest(t *testing.T) {
 		t.Fatalf("click project row failed: %v", err)
 	}
 	tt.Advance(120 * time.Millisecond)
-	if !tt.HasText("项目: koku ×") {
+	if !tt.HasText("项目: koku") || !tt.HasText("×") {
 		t.Fatalf("expected active project chip, texts=%v", tt.Texts())
 	}
 

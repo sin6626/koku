@@ -257,7 +257,7 @@ func (d *Dashboard) renderTopBar(c *ui.Context, pal Palette) {
 					if active {
 						ui.Box(c.Key("rng-pill-"+string(item.mode))).
 							Absolute().Top(0).Right(0).Bottom(0).Left(0).
-							Radius(6).Background(pal.SegmentActive).Border(1, pal.Border).
+							Radius(6).Background(pal.SegmentActive).Border(1, pal.ActiveBorder).
 							ZIndex(-1).
 							Transition(snappyIndicatorTransition("range"))
 					}
@@ -283,7 +283,7 @@ func (d *Dashboard) renderTopBar(c *ui.Context, pal Palette) {
 				dotColor := pal.Success
 				statusText := "就绪"
 				if d.scanning {
-					dotColor = pal.Accent
+					dotColor = pal.TextSecondary
 					statusText = "扫描中…"
 				} else if d.lastMeta.LastScanMS > 0 || d.data.Meta.TotalEvents > 0 {
 					ms := d.lastMeta.LastScanMS
@@ -336,7 +336,7 @@ func (d *Dashboard) renderTopBar(c *ui.Context, pal Palette) {
 						if active {
 							ui.Box(c.Key("theme-pill-"+string(m.mode))).
 								Absolute().Top(0).Right(0).Bottom(0).Left(0).
-								Radius(5).Background(pal.SegmentActive).Border(1, pal.Border).
+								Radius(5).Background(pal.SegmentActive).Border(1, pal.ActiveBorder).
 								ZIndex(-1).
 								Transition(snappyIndicatorTransition("theme"))
 						}
@@ -356,15 +356,19 @@ func (d *Dashboard) renderTopBar(c *ui.Context, pal Palette) {
 
 func (d *Dashboard) renderSubtleButton(c *ui.Context, key, label, tooltip string, disabled bool, pal Palette) bool {
 	el := ui.Box(c.Key(key)).Padding(5, 10).Radius(7).
-		Border(1, pal.Border).Tooltip(tooltip).Disabled(disabled)
+		Tooltip(tooltip).Disabled(disabled)
 	bgTarget := pal.Card
+	bdTarget := pal.Border
 	if !disabled {
 		el = el.Cursor(ui.CursorPointer)
 		if el.Hovered() {
 			bgTarget = pal.CardHover
+			bdTarget = pal.ActiveBorder
 		}
 	}
-	el = el.Background(el.AnimateColor("bg", bgTarget, SpringSnappyColor))
+	el = el.
+		Background(el.AnimateColor("bg", bgTarget, SpringSnappyColor)).
+		Border(1, el.AnimateColor("bd", bdTarget, SpringSnappyColor))
 	el.Children(func() {
 		col := pal.TextPrimary
 		if disabled {
@@ -394,15 +398,16 @@ func (d *Dashboard) renderFilterBar(c *ui.Context, pal Palette) {
 				pill := ui.Row(c.Key("prov-"+string(item.prov))).
 					AlignItems(ui.Center).Gap(5).Padding(4, 10).Radius(999).Cursor(ui.CursorPointer)
 
-				bgTarget := pal.Card
-				bdTarget := pal.Border
+				bgTarget := pal.PillBg
+				bdTarget := pal.PillBorder
 				txtTarget := pal.TextSecondary
 				if active {
-					bgTarget = pal.Card.Alpha(0)
-					bdTarget = pal.Border.Alpha(0)
-					txtTarget = pal.Accent
+					bgTarget = pal.PillBg.Alpha(0)
+					bdTarget = pal.PillBorder.Alpha(0)
+					txtTarget = pal.TextPrimary
 				} else if pill.Hovered() {
 					bgTarget = pal.CardHover
+					bdTarget = pal.Border
 				}
 				pill = pill.
 					Background(pill.AnimateColor("bg", bgTarget, SpringSnappyColor)).
@@ -413,12 +418,12 @@ func (d *Dashboard) renderFilterBar(c *ui.Context, pal Palette) {
 					if active {
 						ui.Box(c.Key("prov-pill-"+string(item.prov))).
 							Absolute().Top(0).Right(0).Bottom(0).Left(0).
-							Radius(999).Background(pal.AccentSoft).Border(1, pal.Accent).
+							Radius(999).Background(pal.PillActiveBg).Border(1, pal.PillActiveBorder).
 							ZIndex(-1).
 							Transition(snappyIndicatorTransition("provider"))
 					}
 					if item.dot {
-						ui.Box(c).Size(7, 7).Radius(3.5).Background(pal.ProviderColor(item.prov))
+						ui.Box(c).Size(6, 6).Radius(3).Background(pal.ProviderColor(item.prov))
 					}
 					txt := ui.Text(c, item.label).FontSize(11.5).TextColor(txtCol).NoWrap()
 					if active {
@@ -437,11 +442,24 @@ func (d *Dashboard) renderFilterBar(c *ui.Context, pal Palette) {
 			// Active project filter removable chip with Gentle spring expand/collapse
 			if d.projectFilter != "" {
 				chip := ui.Row(c.Key("clear-proj")).AlignItems(ui.Center).Gap(5).
-					Padding(4, 10).Radius(999).Background(pal.CardActive).Border(1, pal.Accent).
+					Padding(4, 9, 4, 10).Radius(999).
 					Clip().Cursor(ui.CursorPointer).Tooltip("点击清除项目筛选").
 					Transition(gentleChipRevealTransition())
+				bgTarget := pal.CardActive
+				bdTarget := pal.ActiveBorder
+				closeTarget := pal.TextSecondary
+				if chip.Hovered() {
+					bgTarget = pal.PillActiveBg
+					bdTarget = pal.PillActiveBorder
+					closeTarget = pal.TextPrimary
+				}
+				chip = chip.
+					Background(chip.AnimateColor("bg", bgTarget, SpringSnappyColor)).
+					Border(1, chip.AnimateColor("bd", bdTarget, SpringSnappyColor))
+				closeCol := chip.AnimateColor("close", closeTarget, SpringSnappyColor)
 				chip.Children(func() {
-					ui.Text(c, "项目: "+d.projectFilter+" ×").FontSize(11.5).FontWeight(600).TextColor(pal.Accent).NoWrap()
+					ui.Text(c, "项目: "+d.projectFilter).FontSize(11.5).FontWeight(500).TextColor(pal.TextPrimary).NoWrap()
+					ui.Text(c, "×").FontSize(12).FontWeight(500).TextColor(closeCol).NoWrap()
 				})
 				if chip.Clicked() {
 					d.projectFilter = ""
@@ -526,7 +544,7 @@ func (d *Dashboard) renderKPIRow(c *ui.Context, pal Palette) {
 			ui.Text(c, FormatPercent(sum.CacheHitRate)).FontSize(26).FontWeight(700).
 				FontFeatures("tnum").TextColor(pal.TextPrimary).NoWrap()
 			savedText := fmt.Sprintf("估算缓存节省 %s", FormatUSD(sum.CacheSavedUSD))
-			ui.Text(c, savedText).FontSize(11).FontFeatures("tnum").TextColor(pal.Success).NoWrap().Ellipsis("…")
+			ui.Text(c, savedText).FontSize(11).FontFeatures("tnum").TextColor(pal.TextSecondary).NoWrap().Ellipsis("…")
 		})
 	})
 }
@@ -586,10 +604,16 @@ func (d *Dashboard) renderModelsCard(c *ui.Context, pal Palette) {
 						Cursor(ui.CursorPointer).
 						Transition(gentleRowPositionTransition())
 					bgTarget := pal.CardHover.Alpha(0)
-					if expanded || row.Hovered() {
+					bdTarget := pal.ActiveBorder.Alpha(0)
+					if expanded {
+						bgTarget = pal.CardActive
+						bdTarget = pal.ActiveBorder
+					} else if row.Hovered() {
 						bgTarget = pal.CardHover
 					}
-					row = row.Background(row.AnimateColor("bg", bgTarget, SpringSnappyColor))
+					row = row.
+						Background(row.AnimateColor("bg", bgTarget, SpringSnappyColor)).
+						Border(1, row.AnimateColor("bd", bdTarget, SpringSnappyColor))
 
 					// Smooth spring progress bar width
 					sharePct := float32(m.Share * 100)
@@ -602,7 +626,7 @@ func (d *Dashboard) renderModelsCard(c *ui.Context, pal Palette) {
 						// Top line: dot + model name | tokens + cost
 						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 							ui.Row(c).Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).Gap(6).Children(func() {
-								ui.Box(c).Size(7, 7).Radius(3.5).Background(provColor)
+								ui.Box(c).Size(6, 6).Radius(3).Background(provColor)
 								ui.Text(c, m.Model).FontSize(12).FontWeight(500).
 									TextColor(pal.TextPrimary).NoWrap().Ellipsis("…").
 									Tooltip(fmt.Sprintf("%s · %s", m.Provider.DisplayName(), m.Model))
@@ -624,26 +648,39 @@ func (d *Dashboard) renderModelsCard(c *ui.Context, pal Palette) {
 								TextColor(pal.TextTertiary).NoWrap().MinWidth(38).TextAlign(ui.End)
 						})
 
-						// Expanded token breakdown panel with Gentle spring expand/collapse
+						// Expanded token breakdown panel with Gentle spring expand/collapse (aligned 2x3 grid)
 						if expanded {
-							var detailParts []string
-							detailParts = append(detailParts, "输入 "+FormatTokens(m.InputTokens))
-							detailParts = append(detailParts, "输出 "+FormatTokens(m.OutputTokens))
-							detailParts = append(detailParts, "缓存读 "+FormatTokens(m.CacheReadTokens))
-							detailParts = append(detailParts, "缓存写 "+FormatTokens(m.CacheWriteTokens))
-							if m.ReasoningTokens > 0 {
-								detailParts = append(detailParts, "推理 "+FormatTokens(m.ReasoningTokens))
+							row1 := []string{
+								"输入 " + FormatTokens(m.InputTokens),
+								"输出 " + FormatTokens(m.OutputTokens),
+								"缓存读 " + FormatTokens(m.CacheReadTokens),
 							}
-							detailParts = append(detailParts, fmt.Sprintf("%s 次", FormatCount(m.EventCount)))
+							row2 := []string{
+								"缓存写 " + FormatTokens(m.CacheWriteTokens),
+							}
+							if m.ReasoningTokens > 0 {
+								row2 = append(row2, "推理 "+FormatTokens(m.ReasoningTokens))
+								row2 = append(row2, fmt.Sprintf("%s 次请求", FormatCount(m.EventCount)))
+							} else {
+								row2 = append(row2, fmt.Sprintf("%s 次请求", FormatCount(m.EventCount)), "")
+							}
 							ui.Column(c.Key("m-detail-"+rowKey)).FillWidth().Clip().
 								Transition(gentleHeightRevealTransition()).
 								Children(func() {
-									ui.Row(c).FillWidth().Padding(5, 8).Radius(6).
-										Background(pal.Canvas.Alpha(0.7)).Border(1, pal.Divider).
-										Wrap().Gap(8).Children(func() {
-										for _, part := range detailParts {
-											ui.Text(c, part).FontSize(10.5).FontFeatures("tnum").
-												TextColor(pal.TextSecondary).NoWrap()
+									ui.Box(c).FillWidth().Height(1).Background(pal.Divider).Margin(2, 0, 5, 0)
+									ui.Column(c).FillWidth().Gap(4).Padding(0, 2, 2, 2).Children(func() {
+										for _, cells := range [][]string{row1, row2} {
+											ui.Row(c).FillWidth().Gap(8).Children(func() {
+												for _, cell := range cells {
+													if cell == "" {
+														ui.Box(c).Grow(1).Shrink(1).MinWidth(0)
+														continue
+													}
+													ui.Text(c, cell).Grow(1).Shrink(1).MinWidth(0).
+														FontSize(10.5).FontFeatures("tnum").
+														TextColor(pal.TextSecondary).NoWrap().Ellipsis("…")
+												}
+											})
 										}
 									})
 								})
@@ -690,19 +727,17 @@ func (d *Dashboard) renderProjectsCard(c *ui.Context, pal Palette) {
 					row := ui.Column(c.Key("p-"+p.ProjectName)).FillWidth().
 						Padding(5, 8).Radius(7).Gap(4).Cursor(ui.CursorPointer)
 					bgTarget := pal.CardHover.Alpha(0)
-					bdTarget := pal.Accent.Alpha(0)
-					nameTarget := pal.TextPrimary
+					bdTarget := pal.ActiveBorder.Alpha(0)
 					if selected {
 						bgTarget = pal.CardActive
-						bdTarget = pal.Accent.Alpha(0.5)
-						nameTarget = pal.Accent
+						bdTarget = pal.ActiveBorder
 					} else if row.Hovered() {
 						bgTarget = pal.CardHover
 					}
 					row = row.
 						Background(row.AnimateColor("bg", bgTarget, SpringSnappyColor)).
 						Border(1, row.AnimateColor("bd", bdTarget, SpringSnappyColor))
-					nameColor := row.AnimateColor("txt", nameTarget, SpringSnappyColor)
+					nameColor := pal.TextPrimary
 
 					// Smooth spring progress bar width + per-provider segment widths
 					sharePct := float32(p.Share * 100)

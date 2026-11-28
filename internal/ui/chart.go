@@ -45,7 +45,7 @@ func (d *Dashboard) renderTrendCard(c *ui.Context, pal Palette) {
 							continue
 						}
 						ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-							ui.Box(c).Size(7, 7).Radius(3.5).Background(pal.ProviderColor(prov))
+							ui.Box(c).Size(6, 6).Radius(3).Background(pal.ProviderColor(prov))
 							ui.Text(c, prov.DisplayName()).FontSize(11).TextColor(pal.TextSecondary).NoWrap()
 						})
 					}
@@ -398,13 +398,13 @@ func drawHoverTooltip(
 	boxY := plotY + 4 + 4*(1-a)
 	boxRect := ui.Rect{X: boxX, Y: boxY, W: boxW, H: boxH}
 
-	shadowAlpha := float32(0.10) * a
+	shadowAlpha := float32(0.08) * a
 	if pal.Dark {
-		shadowAlpha = float32(0.28) * a
+		shadowAlpha = float32(0.32) * a
 	}
 	p.Shadow(boxRect, 7, 0, 2, 8, 0, ui.Hex("#000000").Alpha(shadowAlpha))
-	p.Fill(boxRect, pal.Card.Alpha(0.96*a), 7)
-	p.Stroke(boxRect, pal.Border.Alpha(a), 7, 1)
+	p.Fill(boxRect, pal.TooltipBg.Alpha(0.97*a), 7)
+	p.Stroke(boxRect, pal.TooltipBorder.Alpha(a), 7, 1)
 
 	p.RichText(boxX+padX, boxY+padY, contentW+2, headSpan)
 	if sh > 0 {
