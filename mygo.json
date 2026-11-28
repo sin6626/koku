@@ -1,0 +1,9 @@
+{
+  "name": "Koku",
+  "slug": "koku",
+  "identifier": "com.sin6626.koku",
+  "version": "0.1.0",
+  "icon": "assets/icon/koku-icon-1024.png",
+  "main": "./cmd/koku",
+  "out": "build"
+}
