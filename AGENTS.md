@@ -6,9 +6,9 @@
 
 1. **零后台常驻**：严禁引入后台常驻 daemon、LoginItem 或常驻菜单栏进程；关闭窗口/退出应用即彻底释放所有资源。
 2. **数据源边界（一期）**：仅解析官订阅三家源头的本地落盘文件，绝不额外扫描上层编排壳（Orca / T3 / Paseo）以免重复统计：
-   - **Claude Code**：`~/.claude/projects/*/*.jsonl`
+   - **Claude Code**：`~/.claude/projects/**/*.jsonl`（覆盖主会话与独立 `subagents/*.jsonl`，通过全局 `claude:<session_id>:<message.id>` 去重）
    - **Codex**：`~/.codex/sessions/**/*.jsonl` 与 `~/.codex/archived_sessions/**/*.jsonl`
-   - **Antigravity**：`~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`（并对缺失 transcript 的 `.db` 做补充解析）
+   - **Antigravity**：`~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`（并对缺失 transcript 的 CLI/IDE `conversations/*.db` 做纯 Go protobuf 只读补解）
 3. **增量缓存铁律（又快又不漏）**：
    - 本地缓存使用 SQLite，按文件路径记录 `inode + size + mtime + parsed_offset`。
    - 仅追加写入时 `seek` 到 `parsed_offset` 增量读取；文件缩小、替换或 inode 变化时整文件重扫。
@@ -28,7 +28,10 @@
 
 - **Go 工具链**：Homebrew 安装 `go1.27.4 darwin/arm64`（`/opt/homebrew/bin/go`），满足 `github.com/egoist/mygo@v0.10.0`（声明 `go 1.27.3`）要求。
 - **核心依赖**：`github.com/egoist/mygo v0.10.0`（纯 Go `purego` 调 Metal / AppKit）+ `modernc.org/sqlite v1.63.0`（纯 Go SQLite），全程保持 `CGO_ENABLED=0`。
-- **打包配置**：根目录 `mygo.json`（`identifier: com.sin6626.koku`，`icon: assets/icon/koku-icon-1024.png`，`main: ./cmd/koku`），可通过 `go run github.com/egoist/mygo/cmd/mygo build` 构建 `.app` 与 `.dmg`。
+- **打包与 CI**：
+  - 本地零 Xcode 打包：`bash ./scripts/build-macos.sh`（或 `make app` / `make zip`），输出 `dist/Koku.app`（`CGO_ENABLED=0`，`assets/icon/koku.icns` + ad-hoc `codesign`，`dist/` 已被 `.gitignore` 忽略）。
+  - GitHub Actions：`.github/workflows/ci.yml`（push/PR 自动 vet/test/build）与 `.github/workflows/release.yml`（`v*` tag / 手动触发自动构建 `arm64`/`amd64` `.zip` + `.dmg` 并发布 Release）。
+- **用户偏好持久化**：`~/Library/Application Support/com.sin6626.koku/preferences.json`（`internal/config`，默认 `theme_mode: "system"`）。
 - **零后台与主题 API**：
   - 零后台：注册 `mygo.App.OnWindowAllClosed(func() { mygo.App.Quit() })` 确保关窗即彻底退出。
   - 双主题：`mygo.Theme.SetSource(mygo.ThemeSystem | mygo.ThemeLight | mygo.ThemeDark)` + `mygo.Theme.IsDark()` + `ui.Context.SetTheme(...)`。

@@ -1,24 +1,58 @@
 # Koku（刻）
 
-轻量、零后台常驻的 macOS 本地 AI Token 用量统计小工具。
+A lightweight, zero-background macOS native app for tracking local AI token usage across **Claude Code**, **Codex**, and **Antigravity**.
 
-> 不挂后台、不吃内存，想看的时候打开瞄一眼，关掉即彻底释放资源。
+轻量、零后台常驻的 macOS 本地 AI Token 用量统计工具：平时不挂后台、不占菜单栏、不吃内存，打开秒看数据，关窗即彻底退出释放全部资源。
 
-## 定位与原则
+## Highlights
 
-- **零后台常驻**：无常驻 daemon、无菜单栏驻留进程，按需打开，关闭即退出。
-- **直读官方本地源头**：一期支持 **Claude Code**、**Codex**、**Antigravity** 三家官方 CLI/本地落盘数据，不重复统计上层壳（如 Orca / T3）。
-- **增量缓存、既快又不漏**：基于文件指纹（inode + size + mtime）与字节偏移量增量解析，配合本地 SQLite UPSERT 去重与全量重扫兜底。
-- **原生 GPU 轻量界面**：基于纯 Go 跨端框架 [MyGo](https://github.com/egoist/mygo)（macOS Metal 自绘，无 WebView / 无 Electron），苹果原生浅色克制工具风。
+- **Zero background residency**: No daemon, no LoginItem, no menu bar agent. Closing the window immediately quits the process (`0` residual processes).
+- **100% local & privacy-first**: Reads only local official log files on disk—no network calls, no telemetry, no account login, and no double-counting of upper orchestrators (Orca / T3 / Paseo).
+- **Fast & lossless incremental SQLite cache**: Tracks `inode + size + mtime + parsed_offset + state_json` per file, seeks on append, safeguards incomplete trailing lines, deduplicates across forked/archived files via `event_key` `UPSERT`, and offers one-click **Force Full Rescan** (`⇧⌘R`).
+- **Native Metal GPU UI with Light & Dark themes**: Pure Go (`CGO_ENABLED=0`) powered by [MyGo](https://github.com/egoist/mygo). Follows macOS system appearance by default with an in-app `Auto / Light / Dark` toggle persisted to `~/Library/Application Support/com.sin6626.koku/preferences.json`.
+- **Actionable breakdowns**:
+  - Time windows: `Today` (hourly), `Week` (7 days), `Month` (30 days), `All` (auto day/week/month)
+  - Provider filter pills (`Claude Code`, `Codex`, `Antigravity`) + clickable project filter
+  - KPI strip: Total Tokens (Input / Output / Cache Read / Cache Write), Equivalent API Cost (USD), and Cache Hit Rate + Estimated Savings
+  - Interactive stacked trend chart with hover inspection
+  - Expandable per-model breakdown and worktree-merged repository ranking
 
-## 核心能力（规划）
+## Data Sources
 
-- 今日 / 本周 / 本月 / 全部总 Token 概览（区分 Input / Output / Cache Read / Cache Write 与缓存命中率）
-- 按官方 API 单价折算的等价账单（USD）
-- 按天 / 按小时趋势柱状图（按三家来源堆叠）
-- 按工具与模型拆解明细
-- 按项目 / 仓库消耗排行
+| Provider | Local Paths | Notes |
+| --- | --- | --- |
+| **Claude Code** | `~/.claude/projects/**/*.jsonl` (main sessions + `subagents/*.jsonl`) | Streaming chunks and forked/resumed session duplicates collapsed via `claude:<session_id>:<message.id>` |
+| **Codex** | `~/.codex/sessions/**/*.jsonl`, `~/.codex/archived_sessions/**/*.jsonl` | Delta-computed from `total_token_usage`, subtracts `cached_input_tokens` from raw `input_tokens`, deduplicates archive moves |
+| **Antigravity** | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl` + read-only fallback on `conversations/*.db` (CLI & IDE) | Pure-Go protobuf decoding for `.db` sessions lacking `transcript.jsonl`; strict read-only (`immutable=1` / snapshot copy for active WAL) |
 
-## 状态
+Custom API pricing overrides can optionally be placed in `~/.config/koku/pricing.json`.
 
-设计阶段（`/brainstorming` 架构与界面原型对齐中）。
+## Build & Run (No Xcode Required)
+
+Requires **Go 1.27+** on macOS (`darwin/arm64` or `darwin/amd64`).
+
+```sh
+# Run unit tests & static checks
+make vet test
+
+# Run real-data incremental vs full consistency verification against local logs
+make check
+
+# Build signed dist/Koku.app (pure Go + system codesign, no Xcode)
+make app
+
+# Launch Koku.app
+open dist/Koku.app
+```
+
+You can also pass `--theme=light|dark|system` (or `KOKU_THEME=...`) for a one-off session appearance override without modifying saved preferences.
+
+## Keyboard Shortcuts
+
+- `⌘R`: Incremental refresh
+- `⇧⌘R`: Force full rescan
+- `⌘W` / `⌘Q`: Close window and quit completely
+
+## License
+
+MIT
