@@ -9,7 +9,22 @@ import (
 	"github.com/sin6626/koku/internal/model"
 )
 
-// renderTrendCard renders the full-width stacked bar trend card with hover inspection.
+type animatedBarSegment struct {
+	prov   model.Provider
+	frac   float32
+	target int64
+}
+
+type trendHoverVisual struct {
+	activeIdx int
+	bucketIdx int
+	alpha     float32
+	normX     float32
+	normW     float32
+}
+
+// renderTrendCard renders the full-width stacked bar trend card with Smooth bar
+// height springs and a Snappy following hover overlay.
 func (d *Dashboard) renderTrendCard(c *ui.Context, pal Palette) {
 	buckets := d.data.Trend
 	granularity := trendGranularityLabel(d.rangeMode)
@@ -82,10 +97,70 @@ func (d *Dashboard) renderTrendCard(c *ui.Context, pal Palette) {
 			}
 		}
 
-		hoverIdx := d.hoverBucket
+		// Compute Smooth spring animated bar heights in the build phase
+		rawMax := float64(maxBucketTokens(buckets))
+		yMax := niceCeiling(rawMax)
+		if yMax <= 0 {
+			yMax = 100
+		}
+		stackOrder := model.AllProviders()
+		animBars := make([][]animatedBarSegment, len(buckets))
+		for i, b := range buckets {
+			segs := make([]animatedBarSegment, 0, len(stackOrder))
+			for _, prov := range stackOrder {
+				v := b.ByProvider[prov]
+				targetFrac := float32(float64(v) / yMax)
+				animFrac := clampUnit(canvas.AnimateTo(trendBarAnimKey{idx: i, prov: prov}, targetFrac, SpringSmooth))
+				if v > 0 || animFrac > 0.0005 {
+					segs = append(segs, animatedBarSegment{
+						prov:   prov,
+						frac:   animFrac,
+						target: v,
+					})
+				}
+			}
+			animBars[i] = segs
+		}
+
+		// Compute Snappy spring hover column & floating tooltip animation state
+		if d.hoverBucket >= 0 && d.hoverBucket < len(buckets) {
+			d.lastHoverBucket = d.hoverBucket
+		} else if d.lastHoverBucket >= len(buckets) {
+			d.lastHoverBucket = -1
+		}
+		activeHover := d.hoverBucket >= 0 && d.hoverBucket < len(buckets)
+		displayIdx := d.lastHoverBucket
+		var targetNormX, targetNormW, targetAlpha float32
+		if len(buckets) > 0 && displayIdx >= 0 && displayIdx < len(buckets) {
+			targetNormW = 1.0 / float32(len(buckets))
+			targetNormX = (float32(displayIdx) + 0.5) * targetNormW
+		}
+		if activeHover {
+			targetAlpha = 1
+		}
+
+		var animNormX, animNormW float32
+		if activeHover && !d.hoverVisible {
+			// Entering hover from rest: snap horizontally to hovered bucket, fade in smoothly.
+			animNormX = canvas.Jump("hover-norm-x", targetNormX)
+			animNormW = canvas.Jump("hover-norm-w", targetNormW)
+		} else {
+			animNormX = canvas.AnimateTo("hover-norm-x", targetNormX, SpringSnappy)
+			animNormW = canvas.AnimateTo("hover-norm-w", targetNormW, SpringSnappy)
+		}
+		hoverAlpha := clampUnit(canvas.AnimateTo("hover-alpha", targetAlpha, SpringSnappyColor))
+		d.hoverVisible = activeHover
+
+		hoverVis := trendHoverVisual{
+			activeIdx: d.hoverBucket,
+			bucketIdx: displayIdx,
+			alpha:     hoverAlpha,
+			normX:     animNormX,
+			normW:     animNormW,
+		}
 		rangeMode := d.rangeMode
 		canvas.Draw(func(p *ui.Painter, r ui.Rect) {
-			drawStackedBarChart(p, r, buckets, pal, hoverIdx, rangeMode, leftPad, rightPad, topPad, bottomPad)
+			drawStackedBarChart(p, r, buckets, animBars, yMax, pal, hoverVis, rangeMode, leftPad, rightPad, topPad, bottomPad)
 		})
 	})
 }
@@ -94,8 +169,10 @@ func drawStackedBarChart(
 	p *ui.Painter,
 	r ui.Rect,
 	buckets []model.TrendBucket,
+	animBars [][]animatedBarSegment,
+	yMax float64,
 	pal Palette,
-	hoverIdx int,
+	hover trendHoverVisual,
 	rangeMode model.TimeRange,
 	leftPad, rightPad, topPad, bottomPad float32,
 ) {
@@ -105,12 +182,6 @@ func drawStackedBarChart(
 	plotH := r.H - topPad - bottomPad
 	if plotW <= 10 || plotH <= 10 {
 		return
-	}
-
-	rawMax := float64(maxBucketTokens(buckets))
-	yMax := niceCeiling(rawMax)
-	if yMax <= 0 {
-		yMax = 100
 	}
 
 	// Horizontal grid lines & Y-axis labels (4 clean intervals: 0, 25%, 50%, 75%, 100%)
@@ -161,42 +232,43 @@ func drawStackedBarChart(
 		barW = max(2, slotW-1)
 	}
 
-	// Stack order bottom -> top: Claude, Codex, Antigravity
-	stackOrder := model.AllProviders()
+	// Snappy smoothly-following hover column backdrop
+	if hover.alpha > 0.01 && hover.normW > 0 {
+		hlW := max(1, hover.normW*plotW-2)
+		hlX := plotX + hover.normX*plotW - hlW/2
+		if hlX < plotX {
+			hlX = plotX
+		}
+		if hlX+hlW > plotX+plotW {
+			hlX = plotX + plotW - hlW
+		}
+		col := pal.HoverColumn.Alpha((float32(pal.HoverColumn.A) / 255.0) * hover.alpha)
+		p.Fill(ui.Rect{X: hlX, Y: plotY, W: hlW, H: plotH}, col, 4)
+	}
 
-	for i, b := range buckets {
+	for i := range buckets {
 		slotX := plotX + float32(i)*slotW
 		barX := slotX + (slotW-barW)/2
 
-		// Hover column backdrop
-		if i == hoverIdx {
-			p.Fill(ui.Rect{X: slotX + 1, Y: plotY, W: max(1, slotW-2), H: plotH}, pal.HoverColumn, 4)
-		}
-
-		// Collect non-zero provider segments for this bucket
-		type seg struct {
-			prov model.Provider
-			val  int64
-		}
-		var segs []seg
-		for _, prov := range stackOrder {
-			if v := b.ByProvider[prov]; v > 0 {
-				segs = append(segs, seg{prov: prov, val: v})
-			}
-		}
-
-		var accVal int64
+		segs := animBars[i]
+		var accFrac float32
 		for si, s := range segs {
-			loFrac := float32(float64(accVal) / yMax)
-			hiFrac := float32(float64(accVal+s.val) / yMax)
-			accVal += s.val
+			loFrac := accFrac
+			hiFrac := accFrac + s.frac
+			if hiFrac > 1 {
+				hiFrac = 1
+			}
+			accFrac = hiFrac
 
 			yBot := plotY + plotH*(1-loFrac)
 			yTop := plotY + plotH*(1-hiFrac)
 			h := yBot - yTop
-			if h < 1.5 {
+			if s.target > 0 && h < 1.5 {
 				h = 1.5
 				yTop = yBot - h
+			}
+			if h <= 0.2 {
+				continue
 			}
 			// Keep a subtle 1px gap between stacked segments when tall enough
 			if si > 0 && h > 3 {
@@ -208,8 +280,8 @@ func drawStackedBarChart(
 			}
 
 			col := pal.ProviderColor(s.prov)
-			if hoverIdx >= 0 && i != hoverIdx {
-				col = col.Alpha(0.72)
+			if hover.alpha > 0.01 && i != hover.bucketIdx {
+				col = col.Alpha(1 - 0.28*hover.alpha)
 			}
 
 			var radii [4]float32
@@ -235,7 +307,7 @@ func drawStackedBarChart(
 			Color:    pal.TextTertiary,
 			Features: "tnum",
 		}
-		if idx == hoverIdx {
+		if idx == hover.activeIdx {
 			span.Color = pal.TextPrimary
 			span.Weight = 600
 		}
@@ -249,6 +321,94 @@ func drawStackedBarChart(
 			lx = plotX + plotW - tw
 		}
 		p.RichText(lx, labelY, tw+2, span)
+	}
+
+	// Snappy floating hover tooltip that follows horizontally and fades smoothly
+	if hover.alpha > 0.01 && hover.bucketIdx >= 0 && hover.bucketIdx < n {
+		drawHoverTooltip(p, plotX, plotY, plotW, buckets[hover.bucketIdx], pal, hover, rangeMode)
+	}
+}
+
+func drawHoverTooltip(
+	p *ui.Painter,
+	plotX, plotY, plotW float32,
+	b model.TrendBucket,
+	pal Palette,
+	hover trendHoverVisual,
+	rangeMode model.TimeRange,
+) {
+	a := hover.alpha
+	title := b.Label
+	if rangeMode == model.RangeToday {
+		title = b.Label + ":00"
+	}
+	headline := fmt.Sprintf("%s · %s", title, FormatTokens(b.TotalTokens))
+	if b.CostUSD > 0 {
+		headline += fmt.Sprintf(" (%s)", FormatUSD(b.CostUSD))
+	}
+
+	headSpan := ui.Span{
+		Text:     headline,
+		Size:     10.5,
+		Weight:   600,
+		Color:    pal.TextPrimary.Alpha(a),
+		Features: "tnum",
+	}
+	hw, hh := p.MeasureText(260, headSpan)
+
+	var subParts []string
+	for _, prov := range model.AllProviders() {
+		if v := b.ByProvider[prov]; v > 0 {
+			subParts = append(subParts, fmt.Sprintf("%s %s", shortProviderName(prov), FormatTokens(v)))
+		}
+	}
+	var subSpan ui.Span
+	var sw, sh float32
+	if len(subParts) > 0 {
+		subSpan = ui.Span{
+			Text:     strings.Join(subParts, " · "),
+			Size:     9.5,
+			Color:    pal.TextSecondary.Alpha(a),
+			Features: "tnum",
+		}
+		sw, sh = p.MeasureText(260, subSpan)
+	}
+
+	const (
+		padX float32 = 8
+		padY float32 = 5
+		gapY float32 = 2
+	)
+	contentW := max(hw, sw)
+	boxW := contentW + padX*2
+	boxH := hh + padY*2
+	if sh > 0 {
+		boxH += gapY + sh
+	}
+
+	centerX := plotX + hover.normX*plotW
+	boxX := centerX - boxW/2
+	if boxX < plotX+4 {
+		boxX = plotX + 4
+	}
+	if boxX+boxW > plotX+plotW-4 {
+		boxX = plotX + plotW - 4 - boxW
+	}
+	// Subtle vertical rise as tooltip fades in
+	boxY := plotY + 4 + 4*(1-a)
+	boxRect := ui.Rect{X: boxX, Y: boxY, W: boxW, H: boxH}
+
+	shadowAlpha := float32(0.10) * a
+	if pal.Dark {
+		shadowAlpha = float32(0.28) * a
+	}
+	p.Shadow(boxRect, 7, 0, 2, 8, 0, ui.Hex("#000000").Alpha(shadowAlpha))
+	p.Fill(boxRect, pal.Card.Alpha(0.96*a), 7)
+	p.Stroke(boxRect, pal.Border.Alpha(a), 7, 1)
+
+	p.RichText(boxX+padX, boxY+padY, contentW+2, headSpan)
+	if sh > 0 {
+		p.RichText(boxX+padX, boxY+padY+hh+gapY, contentW+2, subSpan)
 	}
 }
 

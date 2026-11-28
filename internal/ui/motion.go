@@ -1,0 +1,159 @@
+package ui
+
+import (
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/sin6626/koku/internal/model"
+)
+
+// Koku's three restrained Apple-native spring animation presets.
+// All presets strictly use Duration + Bounce (never mixed with Stiffness/Damping).
+var (
+	// SpringSnappy drives responsive control indicators, filter pills, and hover overlays.
+	SpringSnappy = ui.Animation{
+		Spring: ui.SpringOptions{
+			Duration: 220 * time.Millisecond,
+			Bounce:   0.08,
+		},
+	}
+
+	// SpringSnappyColor drives snappy color and opacity transitions while respecting ReduceMotion.
+	SpringSnappyColor = ui.Animation{
+		Spring: ui.SpringOptions{
+			Duration: 220 * time.Millisecond,
+			Bounce:   0.08,
+		},
+		Oklab:     true,
+		NonMotion: true,
+	}
+
+	// SpringSmooth drives critically damped bar heights, progress bars, and Oklab theme transitions.
+	SpringSmooth = ui.Animation{
+		Spring: ui.SpringOptions{
+			Duration: 380 * time.Millisecond,
+			Bounce:   0.0,
+		},
+		Oklab: true,
+	}
+
+	// SpringSmoothColor keeps Oklab theme and surface color transitions gentle under ReduceMotion.
+	SpringSmoothColor = ui.Animation{
+		Spring: ui.SpringOptions{
+			Duration: 380 * time.Millisecond,
+			Bounce:   0.0,
+		},
+		Oklab:     true,
+		NonMotion: true,
+	}
+
+	// SpringGentle drives buoyant detail panel and filter chip reveal/collapse transitions.
+	SpringGentle = ui.Animation{
+		Spring: ui.SpringOptions{
+			Duration: 320 * time.Millisecond,
+			Bounce:   0.14,
+		},
+	}
+)
+
+type segmentIndicatorMatch struct {
+	group string
+}
+
+type providerBarAnimKey struct {
+	prov model.Provider
+}
+
+type trendBarAnimKey struct {
+	idx  int
+	prov model.Provider
+}
+
+func snappyIndicatorTransition(group string) ui.ElementTransition {
+	anim := SpringSnappy
+	anim.Oklab = true
+	return ui.ElementTransition{
+		Animation: &anim,
+		Position:  true,
+		Size:      true,
+		Colors:    true,
+		Match:     segmentIndicatorMatch{group: group},
+	}
+}
+
+func gentleHeightRevealTransition() ui.ElementTransition {
+	anim := SpringGentle
+	return ui.ElementTransition{
+		Animation: &anim,
+		Height:    true,
+		Enter:     &ui.Motion{Collapse: true, Opacity: 0},
+		Exit:      &ui.Motion{Collapse: true, Opacity: 0},
+	}
+}
+
+func gentleRowPositionTransition() ui.ElementTransition {
+	anim := SpringGentle
+	return ui.ElementTransition{
+		Animation: &anim,
+		Position:  true,
+	}
+}
+
+func gentleChipRevealTransition() ui.ElementTransition {
+	anim := SpringGentle
+	return ui.ElementTransition{
+		Animation: &anim,
+		Width:     true,
+		Position:  true,
+		Enter:     &ui.Motion{Collapse: true, Scale: 0.94, Opacity: 0},
+		Exit:      &ui.Motion{Collapse: true, Scale: 0.94, Opacity: 0},
+	}
+}
+
+// animatePalette interpolates theme surfaces, borders, text, and chart tokens in Oklab space.
+func animatePalette(root ui.Element, target Palette) Palette {
+	return Palette{
+		Dark:          target.Dark,
+		Canvas:        root.AnimateColor("pal-canvas", target.Canvas, SpringSmoothColor),
+		Card:          root.AnimateColor("pal-card", target.Card, SpringSmoothColor),
+		CardHover:     root.AnimateColor("pal-card-hover", target.CardHover, SpringSmoothColor),
+		CardActive:    root.AnimateColor("pal-card-active", target.CardActive, SpringSmoothColor),
+		Border:        root.AnimateColor("pal-border", target.Border, SpringSmoothColor),
+		Divider:       root.AnimateColor("pal-divider", target.Divider, SpringSmoothColor),
+		TextPrimary:   root.AnimateColor("pal-text-primary", target.TextPrimary, SpringSmoothColor),
+		TextSecondary: root.AnimateColor("pal-text-secondary", target.TextSecondary, SpringSmoothColor),
+		TextTertiary:  root.AnimateColor("pal-text-tertiary", target.TextTertiary, SpringSmoothColor),
+		Accent:        root.AnimateColor("pal-accent", target.Accent, SpringSmoothColor),
+		AccentSoft:    root.AnimateColor("pal-accent-soft", target.AccentSoft, SpringSmoothColor),
+		TrackBg:       root.AnimateColor("pal-track-bg", target.TrackBg, SpringSmoothColor),
+		GridLine:      root.AnimateColor("pal-grid-line", target.GridLine, SpringSmoothColor),
+		SegmentBg:     root.AnimateColor("pal-segment-bg", target.SegmentBg, SpringSmoothColor),
+		SegmentActive: root.AnimateColor("pal-segment-active", target.SegmentActive, SpringSmoothColor),
+		HoverColumn:   root.AnimateColor("pal-hover-col", target.HoverColumn, SpringSmoothColor),
+		Danger:        root.AnimateColor("pal-danger", target.Danger, SpringSmoothColor),
+		Success:       root.AnimateColor("pal-success", target.Success, SpringSmoothColor),
+		Claude:        root.AnimateColor("pal-claude", target.Claude, SpringSmoothColor),
+		Codex:         root.AnimateColor("pal-codex", target.Codex, SpringSmoothColor),
+		Antigravity:   root.AnimateColor("pal-antigravity", target.Antigravity, SpringSmoothColor),
+	}
+}
+
+func clampPercent(v float32) float32 {
+	if v < 0 {
+		return 0
+	}
+	if v > 100 {
+		return 100
+	}
+	return v
+}
+
+func clampUnit(v float32) float32 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}

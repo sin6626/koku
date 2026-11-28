@@ -3,7 +3,6 @@ package ui
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -27,8 +26,10 @@ type Dashboard struct {
 	projectFilter  string
 
 	// Transient UI interactions
-	hoverBucket   int
-	expandedModel string
+	hoverBucket     int
+	lastHoverBucket int
+	hoverVisible    bool
+	expandedModel   string
 
 	// Sync state & query snapshot
 	scanning bool
@@ -42,12 +43,13 @@ type Dashboard struct {
 // so the first rendered frame is populated with zero blocking delay.
 func NewDashboard(st *store.Store, prefsPath string, themeMode config.ThemeMode, persistPref bool) *Dashboard {
 	d := &Dashboard{
-		store:       st,
-		prefsPath:   prefsPath,
-		persistPref: persistPref,
-		themeMode:   config.NormalizeThemeMode(string(themeMode)),
-		rangeMode:   model.RangeWeek, // Week gives an immediate rich overview; Today/Month/All one click away
-		hoverBucket: -1,
+		store:           st,
+		prefsPath:       prefsPath,
+		persistPref:     persistPref,
+		themeMode:       config.NormalizeThemeMode(string(themeMode)),
+		rangeMode:       model.RangeWeek, // Week gives an immediate rich overview; Today/Month/All one click away
+		hoverBucket:     -1,
+		lastHoverBucket: -1,
 	}
 	d.reloadFromCache()
 	// If today already has usage, default to Today as specified in the design doc.
@@ -165,7 +167,9 @@ func (d *Dashboard) setThemeMode(mode config.ThemeMode) {
 		return
 	}
 	d.themeMode = mode
-	applyMyGoThemeSource(mode)
+	if d.win != nil {
+		applyMyGoThemeSource(mode)
+	}
 	if d.persistPref && d.prefsPath != "" {
 		go func(p string, m config.ThemeMode) {
 			_ = config.Save(p, config.Preferences{ThemeMode: m})
@@ -204,10 +208,12 @@ func (d *Dashboard) View(c *ui.Context) {
 		d.TriggerScan(false)
 	}
 
-	theme, pal := BuildTheme(d.isDark())
+	theme, targetPal := BuildTheme(d.isDark())
 	c.SetTheme(theme)
 
-	ui.Column(c).Fill().Background(pal.Canvas).Padding(14, 18, 16, 18).Gap(10).Children(func() {
+	root := ui.Column(c.Key("koku-root")).Fill().Padding(14, 18, 16, 18).Gap(10)
+	pal := animatePalette(root, targetPal)
+	root.Background(pal.Canvas).Children(func() {
 		d.renderTopBar(c, pal)
 		d.renderFilterBar(c, pal)
 		if d.scanErr != "" {
@@ -221,8 +227,8 @@ func (d *Dashboard) View(c *ui.Context) {
 
 func (d *Dashboard) renderTopBar(c *ui.Context, pal Palette) {
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(12).Children(func() {
-		// Left: time range segmented control
-		ui.Row(c).Background(pal.SegmentBg).Padding(3).Radius(8).Gap(2).Children(func() {
+		// Left: time range segmented control with Snappy sliding indicator
+		ui.Row(c.Key("seg-range")).Background(pal.SegmentBg).Padding(3).Radius(8).Gap(2).Children(func() {
 			ranges := []struct {
 				mode  model.TimeRange
 				label string
@@ -236,22 +242,35 @@ func (d *Dashboard) renderTopBar(c *ui.Context, pal Palette) {
 				active := d.rangeMode == item.mode
 				btn := ui.Box(c.Key("rng-"+string(item.mode))).
 					Padding(5, 13).Radius(6).Cursor(ui.CursorPointer)
-				if active {
-					btn = btn.Background(pal.SegmentActive).Border(1, pal.Border)
-				} else if btn.Hovered() {
-					btn = btn.Background(pal.CardHover)
+				hoverTarget := pal.CardHover.Alpha(0)
+				if !active && btn.Hovered() {
+					hoverTarget = pal.CardHover
 				}
+				btn = btn.Background(btn.AnimateColor("bg", hoverTarget, SpringSnappyColor))
+				textTarget := pal.TextSecondary
+				if active {
+					textTarget = pal.TextPrimary
+				}
+				textCol := btn.AnimateColor("txt", textTarget, SpringSnappyColor)
+
 				btn.Children(func() {
-					txt := ui.Text(c, item.label).FontSize(12.5).NoWrap()
 					if active {
-						txt.FontWeight(600).TextColor(pal.TextPrimary)
-					} else {
-						txt.TextColor(pal.TextSecondary)
+						ui.Box(c.Key("rng-pill-"+string(item.mode))).
+							Absolute().Top(0).Right(0).Bottom(0).Left(0).
+							Radius(6).Background(pal.SegmentActive).Border(1, pal.Border).
+							ZIndex(-1).
+							Transition(snappyIndicatorTransition("range"))
+					}
+					txt := ui.Text(c, item.label).FontSize(12.5).TextColor(textCol).NoWrap()
+					if active {
+						txt.FontWeight(600)
 					}
 				})
 				if btn.Clicked() && !active {
 					d.rangeMode = item.mode
 					d.hoverBucket = -1
+					d.lastHoverBucket = -1
+					d.hoverVisible = false
 					d.reloadFromCache()
 				}
 			}
@@ -287,8 +306,8 @@ func (d *Dashboard) renderTopBar(c *ui.Context, pal Palette) {
 				d.TriggerScan(true)
 			}
 
-			// Theme three-state switcher: 自动 / 浅 / 深
-			ui.Row(c).Background(pal.SegmentBg).Padding(2.5).Radius(7).Gap(2).Children(func() {
+			// Theme three-state switcher: 自动 / 浅色 / 深色 with Snappy sliding indicator
+			ui.Row(c.Key("seg-theme")).Background(pal.SegmentBg).Padding(2.5).Radius(7).Gap(2).Children(func() {
 				modes := []struct {
 					mode  config.ThemeMode
 					label string
@@ -302,17 +321,28 @@ func (d *Dashboard) renderTopBar(c *ui.Context, pal Palette) {
 					active := d.themeMode == m.mode
 					el := ui.Box(c.Key("theme-"+string(m.mode))).
 						Padding(4, 8).Radius(5).Cursor(ui.CursorPointer).Tooltip(m.tip)
-					if active {
-						el = el.Background(pal.SegmentActive).Border(1, pal.Border)
-					} else if el.Hovered() {
-						el = el.Background(pal.CardHover)
+					hoverTarget := pal.CardHover.Alpha(0)
+					if !active && el.Hovered() {
+						hoverTarget = pal.CardHover
 					}
+					el = el.Background(el.AnimateColor("bg", hoverTarget, SpringSnappyColor))
+					textTarget := pal.TextSecondary
+					if active {
+						textTarget = pal.TextPrimary
+					}
+					textCol := el.AnimateColor("txt", textTarget, SpringSnappyColor)
+
 					el.Children(func() {
-						txt := ui.Text(c, m.label).FontSize(11.5).NoWrap()
 						if active {
-							txt.FontWeight(600).TextColor(pal.TextPrimary)
-						} else {
-							txt.TextColor(pal.TextSecondary)
+							ui.Box(c.Key("theme-pill-"+string(m.mode))).
+								Absolute().Top(0).Right(0).Bottom(0).Left(0).
+								Radius(5).Background(pal.SegmentActive).Border(1, pal.Border).
+								ZIndex(-1).
+								Transition(snappyIndicatorTransition("theme"))
+						}
+						txt := ui.Text(c, m.label).FontSize(11.5).TextColor(textCol).NoWrap()
+						if active {
+							txt.FontWeight(600)
 						}
 					})
 					if el.Clicked() {
@@ -326,13 +356,15 @@ func (d *Dashboard) renderTopBar(c *ui.Context, pal Palette) {
 
 func (d *Dashboard) renderSubtleButton(c *ui.Context, key, label, tooltip string, disabled bool, pal Palette) bool {
 	el := ui.Box(c.Key(key)).Padding(5, 10).Radius(7).
-		Background(pal.Card).Border(1, pal.Border).Tooltip(tooltip).Disabled(disabled)
+		Border(1, pal.Border).Tooltip(tooltip).Disabled(disabled)
+	bgTarget := pal.Card
 	if !disabled {
 		el = el.Cursor(ui.CursorPointer)
 		if el.Hovered() {
-			el = el.Background(pal.CardHover)
+			bgTarget = pal.CardHover
 		}
 	}
+	el = el.Background(el.AnimateColor("bg", bgTarget, SpringSnappyColor))
 	el.Children(func() {
 		col := pal.TextPrimary
 		if disabled {
@@ -345,8 +377,8 @@ func (d *Dashboard) renderSubtleButton(c *ui.Context, key, label, tooltip string
 
 func (d *Dashboard) renderFilterBar(c *ui.Context, pal Palette) {
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(10).Children(func() {
-		// Left: provider filter pills + optional active project filter chip
-		ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+		// Left: provider filter pills (Snappy) + active project filter chip (Gentle)
+		ui.Row(c.Key("filter-pills")).AlignItems(ui.Center).Gap(6).Children(func() {
 			pills := []struct {
 				prov  model.Provider
 				label string
@@ -361,43 +393,61 @@ func (d *Dashboard) renderFilterBar(c *ui.Context, pal Palette) {
 				active := d.providerFilter == item.prov
 				pill := ui.Row(c.Key("prov-"+string(item.prov))).
 					AlignItems(ui.Center).Gap(5).Padding(4, 10).Radius(999).Cursor(ui.CursorPointer)
+
+				bgTarget := pal.Card
+				bdTarget := pal.Border
+				txtTarget := pal.TextSecondary
 				if active {
-					pill = pill.Background(pal.AccentSoft).Border(1, pal.Accent)
-				} else {
-					bg := pal.Card
-					if pill.Hovered() {
-						bg = pal.CardHover
-					}
-					pill = pill.Background(bg).Border(1, pal.Border)
+					bgTarget = pal.Card.Alpha(0)
+					bdTarget = pal.Border.Alpha(0)
+					txtTarget = pal.Accent
+				} else if pill.Hovered() {
+					bgTarget = pal.CardHover
 				}
+				pill = pill.
+					Background(pill.AnimateColor("bg", bgTarget, SpringSnappyColor)).
+					Border(1, pill.AnimateColor("bd", bdTarget, SpringSnappyColor))
+				txtCol := pill.AnimateColor("txt", txtTarget, SpringSnappyColor)
+
 				pill.Children(func() {
+					if active {
+						ui.Box(c.Key("prov-pill-"+string(item.prov))).
+							Absolute().Top(0).Right(0).Bottom(0).Left(0).
+							Radius(999).Background(pal.AccentSoft).Border(1, pal.Accent).
+							ZIndex(-1).
+							Transition(snappyIndicatorTransition("provider"))
+					}
 					if item.dot {
 						ui.Box(c).Size(7, 7).Radius(3.5).Background(pal.ProviderColor(item.prov))
 					}
-					txt := ui.Text(c, item.label).FontSize(11.5).NoWrap()
+					txt := ui.Text(c, item.label).FontSize(11.5).TextColor(txtCol).NoWrap()
 					if active {
-						txt.FontWeight(600).TextColor(pal.Accent)
-					} else {
-						txt.TextColor(pal.TextSecondary)
+						txt.FontWeight(600)
 					}
 				})
 				if pill.Clicked() && !active {
 					d.providerFilter = item.prov
 					d.hoverBucket = -1
+					d.lastHoverBucket = -1
+					d.hoverVisible = false
 					d.reloadFromCache()
 				}
 			}
 
-			// Active project filter removable chip
+			// Active project filter removable chip with Gentle spring expand/collapse
 			if d.projectFilter != "" {
 				chip := ui.Row(c.Key("clear-proj")).AlignItems(ui.Center).Gap(5).
 					Padding(4, 10).Radius(999).Background(pal.CardActive).Border(1, pal.Accent).
-					Cursor(ui.CursorPointer).Tooltip("点击清除项目筛选")
+					Clip().Cursor(ui.CursorPointer).Tooltip("点击清除项目筛选").
+					Transition(gentleChipRevealTransition())
 				chip.Children(func() {
 					ui.Text(c, "项目: "+d.projectFilter+" ×").FontSize(11.5).FontWeight(600).TextColor(pal.Accent).NoWrap()
 				})
 				if chip.Clicked() {
 					d.projectFilter = ""
+					d.hoverBucket = -1
+					d.lastHoverBucket = -1
+					d.hoverVisible = false
 					d.reloadFromCache()
 				}
 			}
@@ -532,12 +582,21 @@ func (d *Dashboard) renderModelsCard(c *ui.Context, pal Palette) {
 					expanded := d.expandedModel == rowKey
 					provColor := pal.ProviderColor(m.Provider)
 
-					row := ui.Column(c.Key("m-"+rowKey)).FillWidth().Padding(5, 8).Radius(7).Gap(4).Cursor(ui.CursorPointer)
-					if expanded {
-						row = row.Background(pal.CardHover)
-					} else if row.Hovered() {
-						row = row.Background(pal.CardHover)
+					row := ui.Column(c.Key("m-"+rowKey)).FillWidth().Padding(5, 8).Radius(7).Gap(4).
+						Cursor(ui.CursorPointer).
+						Transition(gentleRowPositionTransition())
+					bgTarget := pal.CardHover.Alpha(0)
+					if expanded || row.Hovered() {
+						bgTarget = pal.CardHover
 					}
+					row = row.Background(row.AnimateColor("bg", bgTarget, SpringSnappyColor))
+
+					// Smooth spring progress bar width
+					sharePct := float32(m.Share * 100)
+					if sharePct < 1.5 && m.TotalTokens > 0 {
+						sharePct = 1.5
+					}
+					animShare := clampPercent(row.AnimateTo("bar-share", sharePct, SpringSmooth))
 
 					row.Children(func() {
 						// Top line: dot + model name | tokens + cost
@@ -557,33 +616,37 @@ func (d *Dashboard) renderModelsCard(c *ui.Context, pal Palette) {
 						})
 
 						// Share progress bar
-						sharePct := float32(m.Share * 100)
-						if sharePct < 1.5 && m.TotalTokens > 0 {
-							sharePct = 1.5
-						}
 						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 							ui.Box(c).Grow(1).Height(4).Radius(2).Background(pal.TrackBg).Clip().Children(func() {
-								ui.Box(c).WidthPercent(sharePct).FillHeight().Radius(2).Background(provColor)
+								ui.Box(c).WidthPercent(animShare).FillHeight().Radius(2).Background(provColor)
 							})
 							ui.Text(c, FormatPercent(m.Share)).FontSize(10.5).FontFeatures("tnum").
 								TextColor(pal.TextTertiary).NoWrap().MinWidth(38).TextAlign(ui.End)
 						})
 
-						// Expanded token breakdown on click
+						// Expanded token breakdown panel with Gentle spring expand/collapse
 						if expanded {
 							var detailParts []string
 							detailParts = append(detailParts, "输入 "+FormatTokens(m.InputTokens))
 							detailParts = append(detailParts, "输出 "+FormatTokens(m.OutputTokens))
 							detailParts = append(detailParts, "缓存读 "+FormatTokens(m.CacheReadTokens))
-							if m.CacheWriteTokens > 0 {
-								detailParts = append(detailParts, "缓存写 "+FormatTokens(m.CacheWriteTokens))
-							}
+							detailParts = append(detailParts, "缓存写 "+FormatTokens(m.CacheWriteTokens))
 							if m.ReasoningTokens > 0 {
 								detailParts = append(detailParts, "推理 "+FormatTokens(m.ReasoningTokens))
 							}
 							detailParts = append(detailParts, fmt.Sprintf("%s 次", FormatCount(m.EventCount)))
-							ui.Text(c, strings.Join(detailParts, " · ")).
-								FontSize(10.5).FontFeatures("tnum").TextColor(pal.TextSecondary).NoWrap().Ellipsis("…")
+							ui.Column(c.Key("m-detail-"+rowKey)).FillWidth().Clip().
+								Transition(gentleHeightRevealTransition()).
+								Children(func() {
+									ui.Row(c).FillWidth().Padding(5, 8).Radius(6).
+										Background(pal.Canvas.Alpha(0.7)).Border(1, pal.Divider).
+										Wrap().Gap(8).Children(func() {
+										for _, part := range detailParts {
+											ui.Text(c, part).FontSize(10.5).FontFeatures("tnum").
+												TextColor(pal.TextSecondary).NoWrap()
+										}
+									})
+								})
 						}
 					})
 
@@ -626,20 +689,43 @@ func (d *Dashboard) renderProjectsCard(c *ui.Context, pal Palette) {
 					selected := d.projectFilter == p.ProjectName
 					row := ui.Column(c.Key("p-"+p.ProjectName)).FillWidth().
 						Padding(5, 8).Radius(7).Gap(4).Cursor(ui.CursorPointer)
+					bgTarget := pal.CardHover.Alpha(0)
+					bdTarget := pal.Accent.Alpha(0)
+					nameTarget := pal.TextPrimary
 					if selected {
-						row = row.Background(pal.CardActive).Border(1, pal.Accent.Alpha(0.5))
+						bgTarget = pal.CardActive
+						bdTarget = pal.Accent.Alpha(0.5)
+						nameTarget = pal.Accent
 					} else if row.Hovered() {
-						row = row.Background(pal.CardHover)
+						bgTarget = pal.CardHover
+					}
+					row = row.
+						Background(row.AnimateColor("bg", bgTarget, SpringSnappyColor)).
+						Border(1, row.AnimateColor("bd", bdTarget, SpringSnappyColor))
+					nameColor := row.AnimateColor("txt", nameTarget, SpringSnappyColor)
+
+					// Smooth spring progress bar width + per-provider segment widths
+					sharePct := float32(p.Share * 100)
+					if sharePct < 1.5 && p.TotalTokens > 0 {
+						sharePct = 1.5
+					}
+					animShare := clampPercent(row.AnimateTo("bar-share", sharePct, SpringSmooth))
+					providers := model.AllProviders()
+					animSegs := make([]float32, len(providers))
+					for i, prov := range providers {
+						var targetSeg float32
+						if pv := p.ByProvider[prov]; pv > 0 && p.TotalTokens > 0 {
+							targetSeg = float32(float64(pv) / float64(p.TotalTokens) * 100)
+						}
+						animSegs[i] = clampPercent(row.AnimateTo(providerBarAnimKey{prov: prov}, targetSeg, SpringSmooth))
 					}
 
 					row.Children(func() {
 						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 							nameEl := ui.Text(c, p.ProjectName).Grow(1).Shrink(1).MinWidth(0).
-								FontSize(12).FontWeight(500).NoWrap().Ellipsis("…").Tooltip(p.ProjectName)
+								FontSize(12).FontWeight(500).TextColor(nameColor).NoWrap().Ellipsis("…").Tooltip(p.ProjectName)
 							if selected {
-								nameEl.FontWeight(600).TextColor(pal.Accent)
-							} else {
-								nameEl.TextColor(pal.TextPrimary)
+								nameEl.FontWeight(600)
 							}
 							ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
 								ui.Text(c, FormatTokens(p.TotalTokens)).FontSize(12).FontWeight(600).
@@ -650,20 +736,14 @@ func (d *Dashboard) renderProjectsCard(c *ui.Context, pal Palette) {
 						})
 
 						// Stacked provider share bar inside the project track
-						sharePct := float32(p.Share * 100)
-						if sharePct < 1.5 && p.TotalTokens > 0 {
-							sharePct = 1.5
-						}
 						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(8).Children(func() {
 							ui.Box(c).Grow(1).Height(4).Radius(2).Background(pal.TrackBg).Clip().Children(func() {
-								ui.Row(c).WidthPercent(sharePct).FillHeight().Children(func() {
-									for _, prov := range model.AllProviders() {
-										pv := p.ByProvider[prov]
-										if pv <= 0 || p.TotalTokens <= 0 {
+								ui.Row(c).WidthPercent(animShare).FillHeight().Children(func() {
+									for i, prov := range providers {
+										if animSegs[i] <= 0.05 {
 											continue
 										}
-										segPct := float32(float64(pv) / float64(p.TotalTokens) * 100)
-										ui.Box(c).WidthPercent(segPct).FillHeight().Background(pal.ProviderColor(prov))
+										ui.Box(c).WidthPercent(animSegs[i]).FillHeight().Background(pal.ProviderColor(prov))
 									}
 								})
 							})
@@ -679,6 +759,8 @@ func (d *Dashboard) renderProjectsCard(c *ui.Context, pal Palette) {
 							d.projectFilter = p.ProjectName
 						}
 						d.hoverBucket = -1
+						d.lastHoverBucket = -1
+						d.hoverVisible = false
 						d.reloadFromCache()
 					}
 				}
