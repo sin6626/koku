@@ -1,0 +1,27 @@
+# macOS
+.DS_Store
+*.swp
+*.swo
+
+# Go / MyGo build outputs
+/bin/
+/build/
+/dist/
+*.app/
+*.dmg
+*.exe
+*.test
+*.out
+coverage.out
+
+# Local cache / runtime DB
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+*.db-shm
+*.db-wal
+
+# IDE
+.vscode/
+.idea/
