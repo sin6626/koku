@@ -52,10 +52,10 @@ func main() {
 	mygo.App.WhenReady(func() {
 		win := mygo.NewWindow(mygo.WindowOptions{
 			Title:     "Koku",
-			Width:     920,
-			Height:    680,
-			MinWidth:  760,
-			MinHeight: 540,
+			Width:     980,
+			Height:    720,
+			MinWidth:  840,
+			MinHeight: 580,
 			Content:   mygoui.View(dash.View),
 		})
 		dash.AttachWindow(win)

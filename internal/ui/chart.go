@@ -3,7 +3,7 @@ package ui
 import (
 	"fmt"
 	"math"
-	"strings"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sin6626/koku/internal/model"
@@ -21,13 +21,17 @@ type trendHoverVisual struct {
 	alpha     float32
 	normX     float32
 	normW     float32
+	canDrill  bool
 }
 
 // renderTrendCard renders the full-width stacked bar trend card with Smooth bar
-// height springs and a Snappy following hover overlay.
+// height springs, Snappy bill-grade hover tooltip, and click-to-drill-down.
 func (d *Dashboard) renderTrendCard(c *ui.Context, pal Palette) {
 	buckets := d.data.Trend
-	granularity := trendGranularityLabel(d.rangeMode)
+	granularity := trendGranularityLabel(d.rangeMode, buckets)
+	now := time.Now()
+	todayStart := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
+	anyDrillable := hasDrillableBuckets(buckets, d.rangeMode, todayStart)
 
 	ui.Column(c).FillWidth().Padding(14, 16, 12, 16).Radius(10).
 		Background(pal.Card).Border(1, pal.Border).Gap(8).Children(func() {
@@ -38,16 +42,23 @@ func (d *Dashboard) renderTrendCard(c *ui.Context, pal Palette) {
 					ui.Text(c, "消耗趋势").FontSize(13).FontWeight(600).TextColor(pal.TextPrimary).NoWrap()
 					ui.Text(c, granularity).FontSize(11).TextColor(pal.TextTertiary).NoWrap()
 				})
-				// Provider legend dots
+				// Provider / active model legend dots
 				ui.Row(c).AlignItems(ui.Center).Gap(10).Children(func() {
-					for _, prov := range model.AllProviders() {
-						if d.providerFilter != model.ProviderAll && d.providerFilter != prov {
-							continue
-						}
+					if d.modelFilter != "" && d.modelFilterProvider != "" {
 						ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
-							ui.Box(c).Size(6, 6).Radius(3).Background(pal.ProviderColor(prov))
-							ui.Text(c, prov.DisplayName()).FontSize(11).TextColor(pal.TextSecondary).NoWrap()
+							ui.Box(c).Size(6, 6).Radius(3).Background(pal.ModelColor(d.modelFilterProvider, d.modelFilter))
+							ui.Text(c, d.modelFilter).FontSize(11).TextColor(pal.TextSecondary).NoWrap()
 						})
+					} else {
+						for _, prov := range model.AllProviders() {
+							if d.providerFilter != model.ProviderAll && d.providerFilter != prov {
+								continue
+							}
+							ui.Row(c).AlignItems(ui.Center).Gap(4).Children(func() {
+								ui.Box(c).Size(6, 6).Radius(3).Background(pal.ProviderColor(prov))
+								ui.Text(c, prov.DisplayName()).FontSize(11).TextColor(pal.TextSecondary).NoWrap()
+							})
+						}
 					}
 				})
 			})
@@ -55,21 +66,25 @@ func (d *Dashboard) renderTrendCard(c *ui.Context, pal Palette) {
 			// Right side: active hover summary or subtle hint
 			if d.hoverBucket >= 0 && d.hoverBucket < len(buckets) {
 				b := buckets[d.hoverBucket]
-				ui.Text(c, formatHoverSummary(b, d.rangeMode)).FontSize(11.5).
-					FontFeatures("tnum").TextColor(pal.TextPrimary).NoWrap()
+				drill := canDrillBucket(b, d.rangeMode, todayStart)
+				ui.Text(c, formatHoverHeader(b, drill)).FontSize(11).
+					FontFeatures("tnum").TextColor(pal.TextSecondary).NoWrap().Ellipsis("…")
 			} else {
 				peak := maxBucketTokens(buckets)
 				if peak > 0 {
-					ui.Text(c, fmt.Sprintf("峰值 %s · 悬停柱体查看明细", FormatTokens(peak))).
-						FontSize(11).FontFeatures("tnum").TextColor(pal.TextTertiary).NoWrap()
+					hint := fmt.Sprintf("峰值 %s · 悬停查看明细", FormatTokens(peak))
+					if anyDrillable {
+						hint += " · 点击柱体下钻"
+					}
+					ui.Text(c, hint).FontSize(11).FontFeatures("tnum").TextColor(pal.TextTertiary).NoWrap()
 				} else {
 					ui.Text(c, "当前范围暂无消耗记录").FontSize(11).TextColor(pal.TextTertiary).NoWrap()
 				}
 			}
 		})
 
-		// Interactive stacked bar canvas
-		canvas := ui.Box(c.Key("trend-canvas")).FillWidth().Height(148)
+		// Interactive stacked bar canvas (tall enough to house rich multi-line bill tooltips cleanly)
+		canvas := ui.Box(c.Key("trend-canvas")).FillWidth().Height(176)
 		const (
 			leftPad   float32 = 46
 			rightPad  float32 = 8
@@ -97,6 +112,17 @@ func (d *Dashboard) renderTrendCard(c *ui.Context, pal Palette) {
 			}
 		}
 
+		// Click-to-drill-down when hovering a drillable bar
+		hoveredDrillable := d.hoverBucket >= 0 && d.hoverBucket < len(buckets) &&
+			canDrillBucket(buckets[d.hoverBucket], d.rangeMode, todayStart)
+		if hoveredDrillable {
+			canvas = canvas.Cursor(ui.CursorPointer)
+			if canvas.Clicked() {
+				d.drillIntoBucket(buckets[d.hoverBucket], todayStart)
+				return
+			}
+		}
+
 		// Compute Smooth spring animated bar heights in the build phase
 		rawMax := float64(maxBucketTokens(buckets))
 		yMax := niceCeiling(rawMax)
@@ -110,7 +136,7 @@ func (d *Dashboard) renderTrendCard(c *ui.Context, pal Palette) {
 			for _, prov := range stackOrder {
 				v := b.ByProvider[prov]
 				targetFrac := float32(float64(v) / yMax)
-				animFrac := clampUnit(canvas.AnimateTo(trendBarAnimKey{idx: i, prov: prov}, targetFrac, SpringSmooth))
+				animFrac := clampUnit(canvas.AnimateTo(trendBarAnimKey{granularity: b.Granularity, idx: i, prov: prov}, targetFrac, SpringSmooth))
 				if v > 0 || animFrac > 0.0005 {
 					segs = append(segs, animatedBarSegment{
 						prov:   prov,
@@ -151,18 +177,61 @@ func (d *Dashboard) renderTrendCard(c *ui.Context, pal Palette) {
 		hoverAlpha := clampUnit(canvas.AnimateTo("hover-alpha", targetAlpha, SpringSnappyColor))
 		d.hoverVisible = activeHover
 
+		displayDrillable := displayIdx >= 0 && displayIdx < len(buckets) &&
+			canDrillBucket(buckets[displayIdx], d.rangeMode, todayStart)
+
 		hoverVis := trendHoverVisual{
 			activeIdx: d.hoverBucket,
 			bucketIdx: displayIdx,
 			alpha:     hoverAlpha,
 			normX:     animNormX,
 			normW:     animNormW,
+			canDrill:  displayDrillable,
 		}
 		rangeMode := d.rangeMode
+		modelFilter := d.modelFilter
+		modelFilterProv := d.modelFilterProvider
 		canvas.Draw(func(p *ui.Painter, r ui.Rect) {
-			drawStackedBarChart(p, r, buckets, animBars, yMax, pal, hoverVis, rangeMode, leftPad, rightPad, topPad, bottomPad)
+			drawStackedBarChart(p, r, buckets, animBars, yMax, pal, hoverVis, rangeMode, modelFilter, modelFilterProv, leftPad, rightPad, topPad, bottomPad)
 		})
 	})
+}
+
+func canDrillBucket(b model.TrendBucket, rangeMode model.TimeRange, todayStart time.Time) bool {
+	if rangeMode == model.RangeToday {
+		return false
+	}
+	if b.Start.IsZero() {
+		return false
+	}
+	// Do not drill into future calendar days that haven't happened yet.
+	bDay := time.Date(b.Start.Year(), b.Start.Month(), b.Start.Day(), 0, 0, 0, 0, todayStart.Location())
+	if bDay.After(todayStart) {
+		return false
+	}
+	return b.Granularity == "day" || b.Granularity == "week" || b.Granularity == "month"
+}
+
+func hasDrillableBuckets(buckets []model.TrendBucket, rangeMode model.TimeRange, todayStart time.Time) bool {
+	for _, b := range buckets {
+		if canDrillBucket(b, rangeMode, todayStart) {
+			return true
+		}
+	}
+	return false
+}
+
+func drillHintText(b model.TrendBucket) string {
+	switch b.Granularity {
+	case "day":
+		return "点击柱体查看该日按小时明细"
+	case "week":
+		return "点击柱体钻入该周视图"
+	case "month":
+		return "点击柱体钻入该月视图"
+	default:
+		return ""
+	}
 }
 
 func drawStackedBarChart(
@@ -174,6 +243,8 @@ func drawStackedBarChart(
 	pal Palette,
 	hover trendHoverVisual,
 	rangeMode model.TimeRange,
+	modelFilter string,
+	modelFilterProv model.Provider,
 	leftPad, rightPad, topPad, bottomPad float32,
 ) {
 	plotX := r.X + leftPad
@@ -246,12 +317,14 @@ func drawStackedBarChart(
 		p.Fill(ui.Rect{X: hlX, Y: plotY, W: hlW, H: plotH}, col, 4)
 	}
 
+	var hoveredBarTopY float32 = plotY + plotH
 	for i := range buckets {
 		slotX := plotX + float32(i)*slotW
 		barX := slotX + (slotW-barW)/2
 
 		segs := animBars[i]
 		var accFrac float32
+		barTop := plotY + plotH
 		for si, s := range segs {
 			loFrac := accFrac
 			hiFrac := accFrac + s.frac
@@ -270,7 +343,6 @@ func drawStackedBarChart(
 			if h <= 0.2 {
 				continue
 			}
-			// Keep a subtle 1px gap between stacked segments when tall enough
 			if si > 0 && h > 3 {
 				h -= 1
 			}
@@ -278,10 +350,16 @@ func drawStackedBarChart(
 				yTop = plotY
 				h = yBot - yTop
 			}
+			if yTop < barTop {
+				barTop = yTop
+			}
 
 			col := pal.ProviderColor(s.prov)
+			if modelFilter != "" && modelFilterProv == s.prov {
+				col = pal.ModelColor(modelFilterProv, modelFilter)
+			}
 			if hover.alpha > 0.01 && i != hover.bucketIdx {
-				col = col.Alpha(1 - 0.28*hover.alpha)
+				col = col.Alpha(1 - 0.30*hover.alpha)
 			}
 
 			var radii [4]float32
@@ -290,6 +368,9 @@ func drawStackedBarChart(
 				radii = [4]float32{rad, rad, 0, 0}
 			}
 			p.FillRadii(ui.Rect{X: barX, Y: yTop, W: barW, H: h}, radii, col)
+		}
+		if i == hover.bucketIdx {
+			hoveredBarTopY = barTop
 		}
 	}
 
@@ -323,93 +404,371 @@ func drawStackedBarChart(
 		p.RichText(lx, labelY, tw+2, span)
 	}
 
-	// Snappy floating hover tooltip that follows horizontally and fades smoothly
+	// Bill-grade floating hover tooltip with smart left/right flip & bar-top avoidance
 	if hover.alpha > 0.01 && hover.bucketIdx >= 0 && hover.bucketIdx < n {
-		drawHoverTooltip(p, plotX, plotY, plotW, buckets[hover.bucketIdx], pal, hover, rangeMode)
+		drawHoverTooltip(p, r, plotX, plotY, plotW, plotH, barW, hoveredBarTopY, buckets[hover.bucketIdx], pal, hover)
 	}
 }
 
 func drawHoverTooltip(
 	p *ui.Painter,
-	plotX, plotY, plotW float32,
+	canvasRect ui.Rect,
+	plotX, plotY, plotW, plotH, barW, hoveredBarTopY float32,
 	b model.TrendBucket,
 	pal Palette,
 	hover trendHoverVisual,
-	rangeMode model.TimeRange,
 ) {
 	a := hover.alpha
-	title := b.Label
-	if rangeMode == model.RangeToday {
-		title = b.Label + ":00"
-	}
-	headline := fmt.Sprintf("%s · %s", title, FormatTokens(b.TotalTokens))
-	if b.CostUSD > 0 {
-		headline += fmt.Sprintf(" (%s)", FormatUSD(b.CostUSD))
-	}
+	const (
+		padX float32 = 10
+		padY float32 = 8
+	)
 
-	headSpan := ui.Span{
-		Text:     headline,
+	titleText := FormatBucketDetailTitle(b)
+	titleSpan := ui.Span{
+		Text:     titleText,
 		Size:     10.5,
 		Weight:   600,
 		Color:    pal.TextPrimary.Alpha(a),
 		Features: "tnum",
 	}
-	hw, hh := p.MeasureText(260, headSpan)
 
-	var subParts []string
-	for _, prov := range model.AllProviders() {
-		if v := b.ByProvider[prov]; v > 0 {
-			subParts = append(subParts, fmt.Sprintf("%s %s", shortProviderName(prov), FormatTokens(v)))
+	// Compact card for zero-usage buckets
+	if b.TotalTokens == 0 {
+		emptyText := "该时段无消耗记录"
+		if hover.canDrill {
+			emptyText = "无消耗记录 · " + drillHintText(b)
 		}
+		emptySpan := ui.Span{
+			Text:  emptyText,
+			Size:  9.5,
+			Color: pal.TextSecondary.Alpha(a),
+		}
+		tw1, th1 := p.MeasureText(240, titleSpan)
+		tw2, th2 := p.MeasureText(240, emptySpan)
+		boxW := max(tw1, tw2) + padX*2
+		boxH := padY*2 + th1 + 3 + th2
+		boxX, boxY := placeTooltipRect(canvasRect, plotX, plotY, plotW, plotH, barW, hoveredBarTopY, hover.normX, boxW, boxH, a)
+		paintTooltipShell(p, ui.Rect{X: boxX, Y: boxY, W: boxW, H: boxH}, pal, a)
+		p.RichText(boxX+padX, boxY+padY, boxW-padX*2, titleSpan)
+		p.RichText(boxX+padX, boxY+padY+th1+3, boxW-padX*2, emptySpan)
+		return
 	}
-	var subSpan ui.Span
-	var sw, sh float32
-	if len(subParts) > 0 {
-		subSpan = ui.Span{
-			Text:     strings.Join(subParts, " · "),
+
+	reqSpan := ui.Span{
+		Text:     fmt.Sprintf("%s 次请求", FormatCount(b.EventCount)),
+		Size:     9.5,
+		Color:    pal.TextTertiary.Alpha(a),
+		Features: "tnum",
+	}
+	totSpan := ui.Span{
+		Text:     FormatTokens(b.TotalTokens) + " tokens",
+		Size:     12,
+		Weight:   700,
+		Color:    pal.TextPrimary.Alpha(a),
+		Features: "tnum",
+	}
+	costSpan := ui.Span{
+		Text:     FormatUSD(b.CostUSD),
+		Size:     11.5,
+		Weight:   600,
+		Color:    pal.TextSecondary.Alpha(a),
+		Features: "tnum",
+	}
+
+	splitText := fmt.Sprintf("入 %s · 出 %s · 缓读 %s · 缓写 %s",
+		FormatTokens(b.InputTokens),
+		FormatTokens(b.OutputTokens),
+		FormatTokens(b.CacheReadTokens),
+		FormatTokens(b.CacheWriteTokens),
+	)
+	if b.ReasoningTokens > 0 {
+		splitText += " · 推理 " + FormatTokens(b.ReasoningTokens)
+	}
+	splitSpan := ui.Span{
+		Text:     splitText,
+		Size:     9.2,
+		Color:    pal.TextSecondary.Alpha(a),
+		Features: "tnum",
+	}
+
+	// Build top-4 model rows + optional "+N 其他模型"
+	type modelRowRender struct {
+		hasDot  bool
+		dotCol  ui.Color
+		name    ui.Span
+		tokSpan ui.Span
+		usdSpan ui.Span
+		tokW    float32
+		usdW    float32
+		rowH    float32
+	}
+	const maxModels = 4
+	var modelRows []modelRowRender
+	limit := min(maxModels, len(b.Models))
+	for i := 0; i < limit; i++ {
+		m := b.Models[i]
+		ns := ui.Span{
+			Text:  truncateModelLabel(m.Model, 30),
+			Size:  9.5,
+			Color: pal.TextPrimary.Alpha(a),
+		}
+		ts := ui.Span{
+			Text:     FormatTokens(m.TotalTokens),
+			Size:     9.5,
+			Weight:   600,
+			Color:    pal.TextPrimary.Alpha(a),
+			Features: "tnum",
+		}
+		us := ui.Span{
+			Text:     FormatUSD(m.CostUSD),
 			Size:     9.5,
 			Color:    pal.TextSecondary.Alpha(a),
 			Features: "tnum",
 		}
-		sw, sh = p.MeasureText(260, subSpan)
+		_, nh := p.MeasureText(190, ns)
+		tw, th := p.MeasureText(70, ts)
+		uw, uh := p.MeasureText(70, us)
+		modelRows = append(modelRows, modelRowRender{
+			hasDot:  true,
+			dotCol:  pal.ModelColor(m.Provider, m.Model).Alpha(a),
+			name:    ns,
+			tokSpan: ts,
+			usdSpan: us,
+			tokW:    tw,
+			usdW:    uw,
+			rowH:    max(nh, max(th, uh)),
+		})
+	}
+	if len(b.Models) > maxModels {
+		var restTok int64
+		var restUSD float64
+		for _, m := range b.Models[maxModels:] {
+			restTok += m.TotalTokens
+			restUSD += m.CostUSD
+		}
+		ns := ui.Span{
+			Text:  fmt.Sprintf("+%d 其他模型", len(b.Models)-maxModels),
+			Size:  9.2,
+			Color: pal.TextTertiary.Alpha(a),
+		}
+		ts := ui.Span{
+			Text:     FormatTokens(restTok),
+			Size:     9.2,
+			Color:    pal.TextTertiary.Alpha(a),
+			Features: "tnum",
+		}
+		us := ui.Span{
+			Text:     FormatUSD(restUSD),
+			Size:     9.2,
+			Color:    pal.TextTertiary.Alpha(a),
+			Features: "tnum",
+		}
+		_, nh := p.MeasureText(150, ns)
+		tw, th := p.MeasureText(70, ts)
+		uw, uh := p.MeasureText(60, us)
+		modelRows = append(modelRows, modelRowRender{
+			hasDot:  false,
+			name:    ns,
+			tokSpan: ts,
+			usdSpan: us,
+			tokW:    tw,
+			usdW:    uw,
+			rowH:    max(nh, max(th, uh)),
+		})
 	}
 
-	const (
-		padX float32 = 8
-		padY float32 = 5
-		gapY float32 = 2
-	)
-	contentW := max(hw, sw)
+	// Measure header / summary / split lines
+	t1W, t1H := p.MeasureText(220, titleSpan)
+	r1W, r1H := p.MeasureText(100, reqSpan)
+	totW, totH := p.MeasureText(200, totSpan)
+	cW, cH := p.MeasureText(100, costSpan)
+	spW, spH := p.MeasureText(300, splitSpan)
+
+	row1H := max(t1H, r1H)
+	row2H := max(totH, cH)
+
+	contentW := max(float32(288), max(t1W+r1W+14, max(totW+cW+14, spW)))
+	maxAllowedW := max(float32(240), min(float32(348), plotW*0.50))
+	if contentW > maxAllowedW {
+		contentW = maxAllowedW
+	}
 	boxW := contentW + padX*2
-	boxH := hh + padY*2
-	if sh > 0 {
-		boxH += gapY + sh
+
+	// Re-measure split line against actual contentW in case it wraps cleanly
+	_, spH = p.MeasureText(contentW, splitSpan)
+
+	boxH := padY*2 + row1H + 3 + row2H + 2 + spH
+	if len(modelRows) > 0 {
+		boxH += 6 + 1 + 5 // divider spacing
+		for i, mr := range modelRows {
+			boxH += mr.rowH
+			if i < len(modelRows)-1 {
+				boxH += 3
+			}
+		}
 	}
 
-	centerX := plotX + hover.normX*plotW
-	boxX := centerX - boxW/2
-	if boxX < plotX+4 {
-		boxX = plotX + 4
+	var hintSpan ui.Span
+	var hintH float32
+	if hover.canDrill {
+		if ht := drillHintText(b); ht != "" {
+			hintSpan = ui.Span{
+				Text:  ht,
+				Size:  8.8,
+				Color: pal.TextTertiary.Alpha(a),
+			}
+			_, hintH = p.MeasureText(contentW, hintSpan)
+			boxH += 5 + hintH
+		}
 	}
-	if boxX+boxW > plotX+plotW-4 {
-		boxX = plotX + plotW - 4 - boxW
-	}
-	// Subtle vertical rise as tooltip fades in
-	boxY := plotY + 4 + 4*(1-a)
-	boxRect := ui.Rect{X: boxX, Y: boxY, W: boxW, H: boxH}
 
-	shadowAlpha := float32(0.08) * a
+	boxX, boxY := placeTooltipRect(canvasRect, plotX, plotY, plotW, plotH, barW, hoveredBarTopY, hover.normX, boxW, boxH, a)
+	paintTooltipShell(p, ui.Rect{X: boxX, Y: boxY, W: boxW, H: boxH}, pal, a)
+
+	curY := boxY + padY
+	leftX := boxX + padX
+	rightEdge := boxX + boxW - padX
+
+	// Row 1: exact period title + request count
+	p.RichText(leftX, curY, max(20, contentW-r1W-8), titleSpan)
+	p.RichText(rightEdge-r1W, curY+(row1H-r1H)/2, r1W+2, reqSpan)
+	curY += row1H + 3
+
+	// Row 2: total tokens + equivalent USD
+	p.RichText(leftX, curY, max(20, contentW-cW-8), totSpan)
+	p.RichText(rightEdge-cW, curY+(row2H-cH)/2, cW+2, costSpan)
+	curY += row2H + 2
+
+	// Row 3: token split
+	p.RichText(leftX, curY, contentW+2, splitSpan)
+	curY += spH
+
+	// Model breakdown rows
+	if len(modelRows) > 0 {
+		curY += 5
+		p.Line(leftX, curY, rightEdge, curY, 1, pal.Divider.Alpha(a))
+		curY += 6
+
+		var maxUSDW, maxTokW float32 = 46, 42
+		for _, mr := range modelRows {
+			if mr.usdW > maxUSDW {
+				maxUSDW = mr.usdW
+			}
+			if mr.tokW > maxTokW {
+				maxTokW = mr.tokW
+			}
+		}
+		for i, mr := range modelRows {
+			nameX := leftX
+			if mr.hasDot {
+				dotY := curY + (mr.rowH-6)/2
+				p.Fill(ui.Rect{X: leftX, Y: dotY, W: 6, H: 6}, mr.dotCol, 3)
+				nameX = leftX + 10
+			}
+			nameMaxW := max(40, contentW-(nameX-leftX)-maxTokW-maxUSDW-14)
+			p.RichText(nameX, curY, nameMaxW, mr.name)
+
+			usdX := rightEdge - mr.usdW
+			tokRight := rightEdge - maxUSDW - 8
+			tokX := tokRight - mr.tokW
+			p.RichText(tokX, curY, mr.tokW+2, mr.tokSpan)
+			p.RichText(usdX, curY, mr.usdW+2, mr.usdSpan)
+
+			curY += mr.rowH
+			if i < len(modelRows)-1 {
+				curY += 3
+			}
+		}
+	}
+
+	if hintH > 0 {
+		curY += 5
+		p.RichText(leftX, curY, contentW+2, hintSpan)
+	}
+}
+
+// placeTooltipRect positions the floating tooltip to the right or left of the
+// hovered bar so it never obscures the bar's top and never clips out of bounds.
+func placeTooltipRect(
+	canvasRect ui.Rect,
+	plotX, plotY, plotW, plotH, barW, hoveredBarTopY, normX, boxW, boxH, alpha float32,
+) (float32, float32) {
+	centerX := plotX + normX*plotW
+	halfBar := max(float32(6), barW/2)
+	const gap float32 = 12
+
+	rightX := centerX + halfBar + gap
+	leftX := centerX - halfBar - gap - boxW
+
+	minX := canvasRect.X + 4
+	maxX := canvasRect.X + canvasRect.W - boxW - 4
+	if maxX < minX {
+		maxX = minX
+	}
+
+	var boxX float32
+	switch {
+	case rightX+boxW <= canvasRect.X+canvasRect.W-4:
+		boxX = rightX
+	case leftX >= minX:
+		boxX = leftX
+	default:
+		// Pick the roomier side and clamp cleanly.
+		spaceRight := (canvasRect.X + canvasRect.W - 4) - (centerX + halfBar)
+		spaceLeft := (centerX - halfBar) - minX
+		if spaceRight >= spaceLeft {
+			boxX = rightX
+		} else {
+			boxX = leftX
+		}
+		if boxX < minX {
+			boxX = minX
+		}
+		if boxX > maxX {
+			boxX = maxX
+		}
+	}
+
+	// Vertically anchor gently near upper plot / bar top, clamped strictly inside canvasRect.
+	minY := canvasRect.Y + 2
+	maxY := canvasRect.Y + canvasRect.H - boxH - 2
+	if maxY < minY {
+		maxY = minY
+	}
+	targetY := plotY + 2
+	if hoveredBarTopY > plotY+boxH*0.4 && hoveredBarTopY-boxH*0.35 > targetY {
+		targetY = hoveredBarTopY - boxH*0.35
+	}
+	boxY := targetY + 3*(1-alpha)
+	if boxY < minY {
+		boxY = minY
+	}
+	if boxY > maxY {
+		boxY = maxY
+	}
+	return boxX, boxY
+}
+
+func paintTooltipShell(p *ui.Painter, rect ui.Rect, pal Palette, alpha float32) {
+	shadowAlpha := float32(0.10) * alpha
 	if pal.Dark {
-		shadowAlpha = float32(0.32) * a
+		shadowAlpha = float32(0.42) * alpha
 	}
-	p.Shadow(boxRect, 7, 0, 2, 8, 0, ui.Hex("#000000").Alpha(shadowAlpha))
-	p.Fill(boxRect, pal.TooltipBg.Alpha(0.97*a), 7)
-	p.Stroke(boxRect, pal.TooltipBorder.Alpha(a), 7, 1)
+	p.Shadow(rect, 8, 0, 3, 12, 0, ui.Hex("#000000").Alpha(shadowAlpha))
+	p.Fill(rect, pal.TooltipBg.Alpha(0.98*alpha), 8)
+	p.Stroke(rect, pal.TooltipBorder.Alpha(alpha), 8, 1)
+}
 
-	p.RichText(boxX+padX, boxY+padY, contentW+2, headSpan)
-	if sh > 0 {
-		p.RichText(boxX+padX, boxY+padY+hh+gapY, contentW+2, subSpan)
+func truncateModelLabel(name string, maxRunes int) string {
+	runes := []rune(name)
+	if len(runes) <= maxRunes {
+		return name
 	}
+	if maxRunes <= 2 {
+		return string(runes[:maxRunes])
+	}
+	return string(runes[:maxRunes-1]) + "…"
 }
 
 func pickXAxisIndices(n int, r model.TimeRange) []int {
@@ -448,23 +807,16 @@ func formatXTickLabel(b model.TrendBucket, r model.TimeRange) string {
 	return b.Label
 }
 
-func formatHoverSummary(b model.TrendBucket, r model.TimeRange) string {
-	label := b.Label
-	if r == model.RangeToday {
-		label = b.Label + ":00"
-	}
+func formatHoverHeader(b model.TrendBucket, canDrill bool) string {
+	title := FormatBucketDetailTitle(b)
 	if b.TotalTokens == 0 {
-		return fmt.Sprintf("%s · 0 tokens", label)
+		return fmt.Sprintf("%s · 0 tokens", title)
 	}
-	var parts []string
-	parts = append(parts, fmt.Sprintf("%s · %s (%s)", label, FormatTokens(b.TotalTokens), FormatUSD(b.CostUSD)))
-	for _, p := range model.AllProviders() {
-		if v := b.ByProvider[p]; v > 0 {
-			short := shortProviderName(p)
-			parts = append(parts, fmt.Sprintf("%s %s", short, FormatTokens(v)))
-		}
+	s := fmt.Sprintf("%s · %s (%s)", title, FormatTokens(b.TotalTokens), FormatUSD(b.CostUSD))
+	if canDrill {
+		s += " · 点击下钻"
 	}
-	return strings.Join(parts, "  ·  ")
+	return s
 }
 
 func shortProviderName(p model.Provider) string {
@@ -480,15 +832,25 @@ func shortProviderName(p model.Provider) string {
 	}
 }
 
-func trendGranularityLabel(r model.TimeRange) string {
+func trendGranularityLabel(r model.TimeRange, buckets []model.TrendBucket) string {
 	switch r {
 	case model.RangeToday:
 		return "按小时"
 	case model.RangeWeek:
-		return "近 7 天"
+		return "按日（自然周）"
 	case model.RangeMonth:
-		return "近 30 天"
+		return "按日（自然月）"
 	default:
+		if len(buckets) > 0 {
+			switch buckets[0].Granularity {
+			case "day":
+				return "按日"
+			case "week":
+				return "按周"
+			case "month":
+				return "按月"
+			}
+		}
 		return "全部时段"
 	}
 }

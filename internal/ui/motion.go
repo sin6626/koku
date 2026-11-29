@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/egoist/mygo/ui"
@@ -60,13 +61,10 @@ type segmentIndicatorMatch struct {
 	group string
 }
 
-type providerBarAnimKey struct {
-	prov model.Provider
-}
-
 type trendBarAnimKey struct {
-	idx  int
-	prov model.Provider
+	granularity string
+	idx         int
+	prov        model.Provider
 }
 
 func snappyIndicatorTransition(group string) ui.ElementTransition {
@@ -112,7 +110,7 @@ func gentleChipRevealTransition() ui.ElementTransition {
 
 // animatePalette interpolates theme surfaces, borders, text, and chart tokens in Oklab space.
 func animatePalette(root ui.Element, target Palette) Palette {
-	return Palette{
+	pal := Palette{
 		Dark:             target.Dark,
 		Canvas:           root.AnimateColor("pal-canvas", target.Canvas, SpringSmoothColor),
 		Card:             root.AnimateColor("pal-card", target.Card, SpringSmoothColor),
@@ -143,6 +141,19 @@ func animatePalette(root ui.Element, target Palette) Palette {
 		Codex:            root.AnimateColor("pal-codex", target.Codex, SpringSmoothColor),
 		Antigravity:      root.AnimateColor("pal-antigravity", target.Antigravity, SpringSmoothColor),
 	}
+	for i := range pal.ClaudeShades {
+		pal.ClaudeShades[i] = root.AnimateColor(fmt.Sprintf("pal-cs-%d", i), target.ClaudeShades[i], SpringSmoothColor)
+	}
+	for i := range pal.CodexShades {
+		pal.CodexShades[i] = root.AnimateColor(fmt.Sprintf("pal-xs-%d", i), target.CodexShades[i], SpringSmoothColor)
+	}
+	for i := range pal.AntigravityShades {
+		pal.AntigravityShades[i] = root.AnimateColor(fmt.Sprintf("pal-as-%d", i), target.AntigravityShades[i], SpringSmoothColor)
+	}
+	for i := range pal.ProjectRamp {
+		pal.ProjectRamp[i] = root.AnimateColor(fmt.Sprintf("pal-pr-%d", i), target.ProjectRamp[i], SpringSmoothColor)
+	}
+	return pal
 }
 
 func clampPercent(v float32) float32 {

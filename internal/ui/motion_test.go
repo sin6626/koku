@@ -182,6 +182,8 @@ func TestDashboardMotionInteractionsAndIdleRest(t *testing.T) {
 	d := &Dashboard{
 		themeMode:       config.ThemeLight,
 		rangeMode:       model.RangeWeek,
+		modelsSort:      sortTokens,
+		projectsSort:    sortTokens,
 		hoverBucket:     -1,
 		lastHoverBucket: -1,
 		hasData:         true,
@@ -198,26 +200,55 @@ func TestDashboardMotionInteractionsAndIdleRest(t *testing.T) {
 				EventCount:       42,
 				SessionCount:     6,
 			},
+			Comparison: model.PeriodComparison{
+				HasPrev:       true,
+				PrevTokens:    400_000,
+				PrevCostUSD:   5.00,
+				TokenDeltaPct: -0.20,
+				CostDeltaPct:  -0.15,
+				Label:         "较上周",
+			},
 			Trend: []model.TrendBucket{
 				{
-					Label:       "11-23",
-					Start:       now.AddDate(0, 0, -2),
-					TotalTokens: 120_000,
-					CostUSD:     1.50,
+					Label:            "11/23",
+					Granularity:      "day",
+					Start:            now.AddDate(0, 0, -2),
+					TotalTokens:      120_000,
+					InputTokens:      30_000,
+					OutputTokens:     15_000,
+					CacheReadTokens:  65_000,
+					CacheWriteTokens: 10_000,
+					CostUSD:          1.50,
+					EventCount:       16,
 					ByProvider: map[model.Provider]int64{
 						model.ProviderClaude: 90_000,
 						model.ProviderCodex:  30_000,
 					},
+					Models: []model.BucketModelStat{
+						{Provider: model.ProviderClaude, Model: "claude-sonnet-4-5", TotalTokens: 90_000, CostUSD: 1.10},
+						{Provider: model.ProviderCodex, Model: "gpt-6.2-astra", TotalTokens: 30_000, CostUSD: 0.40},
+					},
 				},
 				{
-					Label:       "11-24",
-					Start:       now.AddDate(0, 0, -1),
-					TotalTokens: 200_000,
-					CostUSD:     2.75,
+					Label:            "11/24",
+					Granularity:      "day",
+					Start:            now.AddDate(0, 0, -1),
+					TotalTokens:      200_000,
+					InputTokens:      50_000,
+					OutputTokens:     25_000,
+					CacheReadTokens:  115_000,
+					CacheWriteTokens: 10_000,
+					CostUSD:          2.75,
+					EventCount:       26,
 					ByProvider: map[model.Provider]int64{
 						model.ProviderClaude:      110_000,
 						model.ProviderCodex:       60_000,
 						model.ProviderAntigravity: 30_000,
+					},
+					Models: []model.BucketModelStat{
+						{Provider: model.ProviderClaude, Model: "claude-sonnet-4-5", TotalTokens: 110_000, CostUSD: 1.50},
+						{Provider: model.ProviderCodex, Model: "gpt-6.2-astra", TotalTokens: 60_000, CostUSD: 0.85},
+						{Provider: model.ProviderAntigravity, Model: "gemini-4-neon-high", TotalTokens: 30_000, CostUSD: 0.40},
 					},
 				},
 			},
@@ -232,11 +263,12 @@ func TestDashboardMotionInteractionsAndIdleRest(t *testing.T) {
 					CacheWriteTokens: 15_000,
 					CostUSD:          2.80,
 					Share:            0.625,
+					CostShare:        0.659,
 					EventCount:       24,
 				},
 				{
 					Provider:         model.ProviderCodex,
-					Model:            "gpt-5-codex",
+					Model:            "gpt-6.2-astra",
 					TotalTokens:      120_000,
 					InputTokens:      30_000,
 					OutputTokens:     15_000,
@@ -244,15 +276,21 @@ func TestDashboardMotionInteractionsAndIdleRest(t *testing.T) {
 					CacheWriteTokens: 5_000,
 					CostUSD:          1.45,
 					Share:            0.375,
+					CostShare:        0.341,
 					EventCount:       18,
 				},
 			},
 			Projects: []model.ProjectStat{
 				{
-					ProjectName: "koku",
-					TotalTokens: 320_000,
-					CostUSD:     4.25,
-					Share:       1.0,
+					ProjectName:      "koku",
+					TotalTokens:      320_000,
+					InputTokens:      80_000,
+					OutputTokens:     40_000,
+					CacheReadTokens:  180_000,
+					CacheWriteTokens: 20_000,
+					CostUSD:          4.25,
+					Share:            1.0,
+					CostShare:        1.0,
 					ByProvider: map[model.Provider]int64{
 						model.ProviderClaude:      200_000,
 						model.ProviderCodex:       90_000,
@@ -263,34 +301,55 @@ func TestDashboardMotionInteractionsAndIdleRest(t *testing.T) {
 		},
 	}
 
-	tt := mygoui.NewTester(d.View, 920, 680)
+	tt := mygoui.NewTester(d.View, 980, 720)
 
-	// 1. Snappy: switch time range and provider pill
-	if err := tt.Click("本月"); err != nil {
-		t.Fatalf("click 本月 failed: %v", err)
+	// 1. Snappy: switch time range, step backward, and switch provider pill
+	if err := tt.Click("月"); err != nil {
+		t.Fatalf("click 月 failed: %v", err)
 	}
 	tt.Advance(100 * time.Millisecond)
+	if err := tt.Click("‹"); err != nil {
+		t.Fatalf("click ‹ failed: %v", err)
+	}
+	tt.Advance(80 * time.Millisecond)
+	if d.periodOffset != -1 {
+		t.Fatalf("expected periodOffset -1 after stepping back, got %d", d.periodOffset)
+	}
+	if err := tt.Click("本期"); err != nil {
+		t.Fatalf("click 本期 failed: %v", err)
+	}
+	tt.Advance(80 * time.Millisecond)
+	if d.periodOffset != 0 {
+		t.Fatalf("expected periodOffset 0 after clicking 本期, got %d", d.periodOffset)
+	}
 	if err := tt.Click("Claude Code"); err != nil {
 		t.Fatalf("click Claude Code failed: %v", err)
 	}
 	tt.Advance(100 * time.Millisecond)
 
-	// 2. Gentle: expand model detail row and verify breakdown fields appear
+	// 2. Gentle: expand model detail row, verify breakdown fields & "仅看此模型" cross-filter
 	if err := tt.Click("claude-sonnet-4-5"); err != nil {
 		t.Fatalf("click model row failed: %v", err)
 	}
 	tt.Advance(120 * time.Millisecond)
-	if !tt.HasText("输入 50.0K") || !tt.HasText("缓存写 15.0K") {
+	if !tt.HasText("输入 50.0K") || !tt.HasText("缓存写 15.0K") || !tt.HasText("仅看此模型") {
 		t.Fatalf("expanded model detail missing expected breakdown, texts=%v", tt.Texts())
 	}
+	if err := tt.Click("仅看此模型"); err != nil {
+		t.Fatalf("click 仅看此模型 failed: %v", err)
+	}
+	tt.Advance(120 * time.Millisecond)
+	if !tt.HasText("模型: claude-sonnet-4-5") {
+		t.Fatalf("expected active model chip, texts=%v", tt.Texts())
+	}
 
-	// 3. Gentle: select project row and verify active filter chip appears
+	// 3. Gentle: select project row and verify active filter chip + text-only source breakdown appear
 	if err := tt.Click("koku"); err != nil {
 		t.Fatalf("click project row failed: %v", err)
 	}
 	tt.Advance(120 * time.Millisecond)
-	if !tt.HasText("项目: koku") || !tt.HasText("×") {
-		t.Fatalf("expected active project chip, texts=%v", tt.Texts())
+	if !tt.HasText("项目: koku") || !tt.HasText("来源构成：Claude 200.0K · Codex 90.0K · AG 30.0K") {
+		t.Fatalf("expected active project chip and text breakdown, texts=%v", tt.Texts())
 	}
 
 	// 4. Smooth: switch theme to dark (Oklab)
@@ -300,9 +359,9 @@ func TestDashboardMotionInteractionsAndIdleRest(t *testing.T) {
 	tt.Advance(160 * time.Millisecond)
 
 	// 5. Snappy: hover across trend chart buckets and leave
-	tt.Move(260, 290)
+	tt.Move(260, 300)
 	tt.Advance(80 * time.Millisecond)
-	tt.Move(560, 290)
+	tt.Move(560, 300)
 	tt.Advance(80 * time.Millisecond)
 	tt.Move(10, 10)
 
