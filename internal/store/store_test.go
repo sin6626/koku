@@ -169,6 +169,108 @@ func TestStoreIncrementalAppendTruncateReplaceAndArchive(t *testing.T) {
 	}
 }
 
+func TestQueryOffsetComparisonModelFilterAndBucketDetails(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	loc := time.FixedZone("CST", 8*3600)
+	// Sunday 2026-11-29 16:00 CST
+	now := time.Date(2026, 11, 29, 16, 0, 0, 0, loc)
+
+	sources := SourcePaths{
+		AntigravityBrainDir: filepath.Join(tmp, "ag-brain"),
+	}
+	// Seed two days:
+	// Yesterday (2026-11-28 10:00 CST = 02:00 UTC): 2000 tokens
+	// Today     (2026-11-29 14:00 CST = 06:00 UTC): 1000 tokens across 2 sibling models
+	agFile := filepath.Join(sources.AntigravityBrainDir, "s-multi", ".system_generated", "logs", "transcript.jsonl")
+	mustWrite(t, agFile,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-11-28T02:00:00Z","model":"gemini-4-neon-high","input_tokens":500,"cache_read_tokens":1300,"output_tokens":200}`+"\n"+
+			`{"step_index":2,"type":"PLANNER_RESPONSE","created_at":"2026-11-29T06:00:00Z","model":"gemini-4-neon-high","input_tokens":100,"cache_read_tokens":500,"output_tokens":100}`+"\n"+
+			`{"step_index":3,"type":"PLANNER_RESPONSE","created_at":"2026-11-29T06:10:00Z","model":"gemini-4-hydrogen-high","input_tokens":50,"cache_read_tokens":200,"output_tokens":50}`+"\n",
+	)
+
+	st, err := Open(Options{
+		DBPath:   filepath.Join(tmp, "cache", "koku.sqlite"),
+		Sources:  &sources,
+		Location: loc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if _, err := st.ScanIncremental(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Today query: 1000 tokens vs yesterday 2000 tokens -> -50%
+	today, err := st.Query(ctx, model.QueryFilter{Range: model.RangeToday, Offset: 0, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if today.Summary.TotalTokens != 1000 {
+		t.Fatalf("today tokens = %d, want 1000", today.Summary.TotalTokens)
+	}
+	if !today.Comparison.HasPrev || today.Comparison.PrevTokens != 2000 || today.Comparison.Label != "较昨日" {
+		t.Fatalf("unexpected today comparison: %+v", today.Comparison)
+	}
+	if today.Comparison.TokenDeltaPct < -0.501 || today.Comparison.TokenDeltaPct > -0.499 {
+		t.Fatalf("TokenDeltaPct = %f, want -0.5", today.Comparison.TokenDeltaPct)
+	}
+
+	// Verify rich bucket detail at hour 14 (06:00 UTC == 14:00 CST)
+	b14 := today.Trend[14]
+	if b14.Granularity != "hour" || b14.EventCount != 2 || b14.TotalTokens != 1000 {
+		t.Fatalf("unexpected bucket[14]: %+v", b14)
+	}
+	if b14.InputTokens != 150 || b14.CacheReadTokens != 700 || b14.OutputTokens != 150 {
+		t.Fatalf("unexpected bucket[14] split: in=%d out=%d cr=%d", b14.InputTokens, b14.OutputTokens, b14.CacheReadTokens)
+	}
+	if len(b14.Models) != 2 || b14.Models[0].Model != "gemini-4-neon-high" || b14.Models[1].Model != "gemini-4-hydrogen-high" {
+		t.Fatalf("unexpected bucket[14] models: %+v", b14.Models)
+	}
+
+	// 2. Yesterday query via Offset=-1
+	yday, err := st.Query(ctx, model.QueryFilter{Range: model.RangeToday, Offset: -1, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if yday.Summary.TotalTokens != 2000 {
+		t.Fatalf("yesterday tokens = %d, want 2000", yday.Summary.TotalTokens)
+	}
+	if yday.Comparison.HasPrev {
+		t.Fatalf("yesterday should have no prior day data, got %+v", yday.Comparison)
+	}
+
+	// 3. Model-level cross-filter keeps sibling models in Models list while filtering Summary & Trend
+	neonOnly, err := st.Query(ctx, model.QueryFilter{Range: model.RangeToday, Model: "gemini-4-neon-high", Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if neonOnly.Summary.TotalTokens != 700 || neonOnly.Trend[14].TotalTokens != 700 {
+		t.Fatalf("neon filter failed: summary=%d bucket14=%d", neonOnly.Summary.TotalTokens, neonOnly.Trend[14].TotalTokens)
+	}
+	if len(neonOnly.Models) != 2 {
+		t.Fatalf("expected sibling models preserved when filtering by model, got %d", len(neonOnly.Models))
+	}
+
+	// 4. Calendar Month (Nov 2026 has 30 days)
+	month, err := st.Query(ctx, model.QueryFilter{Range: model.RangeMonth, Offset: 0, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(month.Trend) != 30 || month.Summary.TotalTokens != 3000 {
+		t.Fatalf("month trend len=%d total=%d, want 30 and 3000", len(month.Trend), month.Summary.TotalTokens)
+	}
+	// Oct 2026 (Offset=-1) has 31 days
+	prevMonth, err := st.Query(ctx, model.QueryFilter{Range: model.RangeMonth, Offset: -1, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(prevMonth.Trend) != 31 {
+		t.Fatalf("Oct 2026 trend len=%d, want 31", len(prevMonth.Trend))
+	}
+}
+
 func TestSchemaVersionMismatchRebuilds(t *testing.T) {
 	ctx := context.Background()
 	dbPath := filepath.Join(t.TempDir(), "koku.sqlite")

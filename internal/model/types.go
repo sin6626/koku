@@ -74,7 +74,9 @@ func (e UsageEvent) TotalTokens() int64 {
 // QueryFilter controls dashboard aggregation queries.
 type QueryFilter struct {
 	Range       TimeRange
+	Offset      int      // 0 = current day/week/month, -1 = previous, etc. (clamped <= 0)
 	Provider    Provider // empty means all providers
+	Model       string   // optional: filter summary, trend, and projects by one model
 	ProjectName string   // optional: filter summary, trend, and models by one project
 	Now         time.Time
 }
@@ -110,15 +112,42 @@ type Summary struct {
 	ByProvider       map[Provider]ProviderSummary
 }
 
+// PeriodComparison compares the active period against the immediately preceding
+// equal-length period (previous day, previous calendar week, or previous month).
+type PeriodComparison struct {
+	HasPrev       bool
+	PrevTokens    int64
+	PrevCostUSD   float64
+	TokenDeltaPct float64
+	CostDeltaPct  float64
+	Label         string // e.g. "较前日", "较上周", "较上月"
+}
+
+// BucketModelStat holds per-model usage inside a single trend bucket.
+type BucketModelStat struct {
+	Provider    Provider
+	Model       string
+	TotalTokens int64
+	CostUSD     float64
+}
+
 // TrendBucket represents one bar (hour, day, week, or month) in the trend chart.
 type TrendBucket struct {
-	Key            string
-	Label          string
-	Start          time.Time
-	TotalTokens    int64
-	CostUSD        float64
-	ByProvider     map[Provider]int64
-	CostByProvider map[Provider]float64
+	Key              string
+	Label            string
+	Granularity      string // "hour", "day", "week", "month"
+	Start            time.Time
+	TotalTokens      int64
+	InputTokens      int64
+	OutputTokens     int64
+	CacheReadTokens  int64
+	CacheWriteTokens int64
+	ReasoningTokens  int64
+	CostUSD          float64
+	EventCount       int64
+	ByProvider       map[Provider]int64
+	CostByProvider   map[Provider]float64
+	Models           []BucketModelStat
 }
 
 // ModelStat aggregates usage for one (Provider, Model) pair.
@@ -133,6 +162,7 @@ type ModelStat struct {
 	ReasoningTokens  int64
 	CostUSD          float64
 	Share            float64
+	CostShare        float64
 	EventCount       int64
 }
 
@@ -146,6 +176,7 @@ type ProjectStat struct {
 	CacheWriteTokens int64
 	CostUSD          float64
 	Share            float64
+	CostShare        float64
 	ByProvider       map[Provider]int64
 }
 
@@ -162,10 +193,13 @@ type ScanMeta struct {
 
 // DashboardData is the complete payload rendered by the UI.
 type DashboardData struct {
-	Filter   QueryFilter
-	Summary  Summary
-	Trend    []TrendBucket
-	Models   []ModelStat
-	Projects []ProjectStat
-	Meta     ScanMeta
+	Filter      QueryFilter
+	WindowStart time.Time
+	WindowEnd   time.Time // exclusive end timestamp for bounded ranges
+	Summary     Summary
+	Comparison  PeriodComparison
+	Trend       []TrendBucket
+	Models      []ModelStat
+	Projects    []ProjectStat
+	Meta        ScanMeta
 }

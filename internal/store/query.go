@@ -11,8 +11,9 @@ import (
 	"github.com/sin6626/koku/internal/model"
 )
 
-// Query returns aggregated KPI summary, trend buckets, model breakdown,
-// project ranking, and scan metadata for the requested QueryFilter.
+// Query returns aggregated KPI summary, period-over-period comparison,
+// detailed trend buckets, model breakdown, project ranking, and scan metadata
+// for the requested QueryFilter.
 func (s *Store) Query(ctx context.Context, filter model.QueryFilter) (model.DashboardData, error) {
 	now := filter.Now
 	if now.IsZero() {
@@ -22,75 +23,167 @@ func (s *Store) Query(ctx context.Context, filter model.QueryFilter) (model.Dash
 	if filter.Range == "" {
 		filter.Range = model.RangeToday
 	}
+	if filter.Offset > 0 {
+		filter.Offset = 0
+	}
+	if filter.Range == model.RangeAll {
+		filter.Offset = 0
+	}
 
-	startDay, startUnix, endUnix := s.computeWindow(filter.Range, nowLocal)
+	winStart, winEnd, startDay, endDay, startUnix, endUnix := s.computeWindow(filter.Range, filter.Offset, nowLocal)
 
-	where, args := buildWhereClause(filter.Provider, filter.ProjectName, startDay, startUnix, endUnix)
+	where, args := buildWhereClause(filter.Provider, filter.Model, filter.ProjectName, startDay, endDay, startUnix, endUnix)
+	// Model breakdown ignores filter.Model so users keep seeing sibling models to switch or clear.
+	modelWhere, modelArgs := buildWhereClause(filter.Provider, "", filter.ProjectName, startDay, endDay, startUnix, endUnix)
 	// Project ranking ignores filter.ProjectName so users can still see and switch
 	// between sibling repositories while inspecting one project.
-	projWhere, projArgs := buildWhereClause(filter.Provider, "", startDay, startUnix, endUnix)
+	projWhere, projArgs := buildWhereClause(filter.Provider, filter.Model, "", startDay, endDay, startUnix, endUnix)
 
 	summary, err := s.querySummary(ctx, where, args)
 	if err != nil {
 		return model.DashboardData{}, err
 	}
 
-	models, err := s.queryModels(ctx, where, args, summary.TotalTokens)
+	modelGrandTokens := summary.TotalTokens
+	modelGrandCost := summary.CostUSD
+	if filter.Model != "" {
+		allModelSum, err := s.querySummary(ctx, modelWhere, modelArgs)
+		if err == nil {
+			modelGrandTokens = allModelSum.TotalTokens
+			modelGrandCost = allModelSum.CostUSD
+		}
+	}
+	models, err := s.queryModels(ctx, modelWhere, modelArgs, modelGrandTokens, modelGrandCost)
 	if err != nil {
 		return model.DashboardData{}, err
 	}
 
-	projGrandTotal := summary.TotalTokens
+	projGrandTokens := summary.TotalTokens
+	projGrandCost := summary.CostUSD
 	if filter.ProjectName != "" {
 		allProjSummary, err := s.querySummary(ctx, projWhere, projArgs)
 		if err == nil {
-			projGrandTotal = allProjSummary.TotalTokens
+			projGrandTokens = allProjSummary.TotalTokens
+			projGrandCost = allProjSummary.CostUSD
 		}
 	}
-	projects, err := s.queryProjects(ctx, projWhere, projArgs, projGrandTotal)
+	projects, err := s.queryProjects(ctx, projWhere, projArgs, projGrandTokens, projGrandCost)
 	if err != nil {
 		return model.DashboardData{}, err
 	}
 
-	trend, err := s.queryTrend(ctx, filter.Range, nowLocal, where, args)
+	trend, err := s.queryTrend(ctx, filter.Range, winStart, winEnd, where, args)
 	if err != nil {
 		return model.DashboardData{}, err
 	}
 
+	comparison := s.queryComparison(ctx, filter, nowLocal, summary)
 	meta := s.readMeta(ctx)
 
 	return model.DashboardData{
-		Filter:   filter,
-		Summary:  summary,
-		Trend:    trend,
-		Models:   models,
-		Projects: projects,
-		Meta:     meta,
+		Filter:      filter,
+		WindowStart: winStart,
+		WindowEnd:   winEnd,
+		Summary:     summary,
+		Comparison:  comparison,
+		Trend:       trend,
+		Models:      models,
+		Projects:    projects,
+		Meta:        meta,
 	}, nil
 }
 
-func (s *Store) computeWindow(r model.TimeRange, nowLocal time.Time) (startDay string, startUnix, endUnix int64) {
+func (s *Store) computeWindow(r model.TimeRange, offset int, nowLocal time.Time) (winStart, winEnd time.Time, startDay, endDay string, startUnix, endUnix int64) {
+	if offset > 0 {
+		offset = 0
+	}
 	todayStart := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, s.loc)
 	switch r {
 	case model.RangeToday:
-		return todayStart.Format("2006-01-02"), todayStart.Unix(), todayStart.AddDate(0, 0, 1).Unix()
+		start := todayStart.AddDate(0, 0, offset)
+		end := start.AddDate(0, 0, 1)
+		return start, end, start.Format("2006-01-02"), end.Format("2006-01-02"), start.Unix(), end.Unix()
 	case model.RangeWeek:
-		start := todayStart.AddDate(0, 0, -6)
-		return start.Format("2006-01-02"), start.Unix(), todayStart.AddDate(0, 0, 1).Unix()
+		start := mondayOf(todayStart).AddDate(0, 0, offset*7)
+		end := start.AddDate(0, 0, 7)
+		return start, end, start.Format("2006-01-02"), end.Format("2006-01-02"), start.Unix(), end.Unix()
 	case model.RangeMonth:
-		start := todayStart.AddDate(0, 0, -29)
-		return start.Format("2006-01-02"), start.Unix(), todayStart.AddDate(0, 0, 1).Unix()
+		monthBase := time.Date(nowLocal.Year(), nowLocal.Month(), 1, 0, 0, 0, 0, s.loc)
+		start := monthBase.AddDate(0, offset, 0)
+		end := start.AddDate(0, 1, 0)
+		return start, end, start.Format("2006-01-02"), end.Format("2006-01-02"), start.Unix(), end.Unix()
 	default: // RangeAll
-		return "", 0, 0
+		return time.Time{}, time.Time{}, "", "", 0, 0
 	}
 }
 
-func buildWhereClause(provider model.Provider, projectName, startDay string, startUnix, endUnix int64) (string, []any) {
+func (s *Store) queryComparison(ctx context.Context, filter model.QueryFilter, nowLocal time.Time, curr model.Summary) model.PeriodComparison {
+	if filter.Range == model.RangeAll {
+		return model.PeriodComparison{}
+	}
+	_, _, startDay, endDay, startUnix, endUnix := s.computeWindow(filter.Range, filter.Offset-1, nowLocal)
+	prevWhere, prevArgs := buildWhereClause(filter.Provider, filter.Model, filter.ProjectName, startDay, endDay, startUnix, endUnix)
+
+	var prevTokens int64
+	var prevCost float64
+	q := `SELECT
+			COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0),
+			COALESCE(SUM(cost_usd), 0)
+		FROM usage_events` + prevWhere
+	if err := s.db.QueryRowContext(ctx, q, prevArgs...).Scan(&prevTokens, &prevCost); err != nil {
+		return model.PeriodComparison{}
+	}
+	if prevTokens <= 0 && prevCost <= 0 {
+		return model.PeriodComparison{}
+	}
+
+	comp := model.PeriodComparison{
+		HasPrev:     true,
+		PrevTokens:  prevTokens,
+		PrevCostUSD: prevCost,
+		Label:       comparisonLabel(filter.Range, filter.Offset),
+	}
+	if prevTokens > 0 {
+		comp.TokenDeltaPct = float64(curr.TotalTokens-prevTokens) / float64(prevTokens)
+	}
+	if prevCost > 0.0001 {
+		comp.CostDeltaPct = (curr.CostUSD - prevCost) / prevCost
+	}
+	return comp
+}
+
+func comparisonLabel(r model.TimeRange, offset int) string {
+	switch r {
+	case model.RangeToday:
+		if offset == 0 {
+			return "较昨日"
+		}
+		return "较前日"
+	case model.RangeWeek:
+		if offset == 0 {
+			return "较上周"
+		}
+		return "较前周"
+	case model.RangeMonth:
+		if offset == 0 {
+			return "较上月"
+		}
+		return "较前月"
+	default:
+		return ""
+	}
+}
+
+func buildWhereClause(provider model.Provider, modelName, projectName, startDay, endDay string, startUnix, endUnix int64) (string, []any) {
 	var conds []string
 	var args []any
 	if startDay != "" {
 		conds = append(conds, "day_local >= ?")
 		args = append(args, startDay)
+	}
+	if endDay != "" {
+		conds = append(conds, "day_local < ?")
+		args = append(args, endDay)
 	}
 	if startUnix > 0 {
 		conds = append(conds, "ts_unix >= ?")
@@ -103,6 +196,10 @@ func buildWhereClause(provider model.Provider, projectName, startDay string, sta
 	if provider != "" {
 		conds = append(conds, "provider = ?")
 		args = append(args, string(provider))
+	}
+	if modelName != "" {
+		conds = append(conds, "model = ?")
+		args = append(args, modelName)
 	}
 	if projectName != "" {
 		conds = append(conds, "project_name = ?")
@@ -205,7 +302,7 @@ func (s *Store) querySummary(ctx context.Context, where string, args []any) (mod
 	return sum, srows.Err()
 }
 
-func (s *Store) queryModels(ctx context.Context, where string, args []any, grandTotal int64) ([]model.ModelStat, error) {
+func (s *Store) queryModels(ctx context.Context, where string, args []any, grandTokens int64, grandCost float64) ([]model.ModelStat, error) {
 	q := `SELECT provider, model,
 			COALESCE(SUM(input_tokens), 0),
 			COALESCE(SUM(output_tokens), 0),
@@ -236,15 +333,18 @@ func (s *Store) queryModels(ctx context.Context, where string, args []any, grand
 		st.Provider = model.Provider(provStr)
 		st.Model = modelName
 		st.TotalTokens = st.InputTokens + st.OutputTokens + st.CacheReadTokens + st.CacheWriteTokens
-		if grandTotal > 0 {
-			st.Share = float64(st.TotalTokens) / float64(grandTotal)
+		if grandTokens > 0 {
+			st.Share = float64(st.TotalTokens) / float64(grandTokens)
+		}
+		if grandCost > 0 {
+			st.CostShare = st.CostUSD / grandCost
 		}
 		out = append(out, st)
 	}
 	return out, rows.Err()
 }
 
-func (s *Store) queryProjects(ctx context.Context, where string, args []any, grandTotal int64) ([]model.ProjectStat, error) {
+func (s *Store) queryProjects(ctx context.Context, where string, args []any, grandTokens int64, grandCost float64) ([]model.ProjectStat, error) {
 	q := `SELECT project_name, provider,
 			COALESCE(SUM(input_tokens), 0),
 			COALESCE(SUM(output_tokens), 0),
@@ -291,8 +391,11 @@ func (s *Store) queryProjects(ctx context.Context, where string, args []any, gra
 
 	out := make([]model.ProjectStat, 0, len(byProj))
 	for _, st := range byProj {
-		if grandTotal > 0 {
-			st.Share = float64(st.TotalTokens) / float64(grandTotal)
+		if grandTokens > 0 {
+			st.Share = float64(st.TotalTokens) / float64(grandTokens)
+		}
+		if grandCost > 0 {
+			st.CostShare = st.CostUSD / grandCost
 		}
 		out = append(out, *st)
 	}
@@ -305,20 +408,35 @@ func (s *Store) queryProjects(ctx context.Context, where string, args []any, gra
 	return out, nil
 }
 
-func (s *Store) queryTrend(ctx context.Context, r model.TimeRange, nowLocal time.Time, where string, args []any) ([]model.TrendBucket, error) {
-	todayStart := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, s.loc)
+type bucketAggRow struct {
+	prov       model.Provider
+	modelName  string
+	input      int64
+	output     int64
+	cacheRead  int64
+	cacheWrite int64
+	reasoning  int64
+	cost       float64
+	count      int64
+}
 
+func (s *Store) queryTrend(ctx context.Context, r model.TimeRange, winStart, winEnd time.Time, where string, args []any) ([]model.TrendBucket, error) {
 	switch r {
 	case model.RangeToday:
 		buckets := make([]model.TrendBucket, 24)
 		for h := 0; h < 24; h++ {
-			t := todayStart.Add(time.Duration(h) * time.Hour)
-			buckets[h] = newTrendBucket(fmt.Sprintf("%02d", h), fmt.Sprintf("%02d", h), t)
+			t := winStart.Add(time.Duration(h) * time.Hour)
+			buckets[h] = newTrendBucket(fmt.Sprintf("%02d", h), fmt.Sprintf("%02d", h), "hour", t)
 		}
-		q := `SELECT hour_local, provider,
-				COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0),
-				COALESCE(SUM(cost_usd), 0)
-			FROM usage_events` + where + ` GROUP BY hour_local, provider`
+		q := `SELECT hour_local, provider, model,
+				COALESCE(SUM(input_tokens), 0),
+				COALESCE(SUM(output_tokens), 0),
+				COALESCE(SUM(cache_read_tokens), 0),
+				COALESCE(SUM(cache_write_tokens), 0),
+				COALESCE(SUM(reasoning_tokens), 0),
+				COALESCE(SUM(cost_usd), 0),
+				COUNT(*)
+			FROM usage_events` + where + ` GROUP BY hour_local, provider, model`
 		rows, err := s.db.QueryContext(ctx, q, args...)
 		if err != nil {
 			return nil, err
@@ -326,84 +444,97 @@ func (s *Store) queryTrend(ctx context.Context, r model.TimeRange, nowLocal time
 		defer rows.Close()
 		for rows.Next() {
 			var hour int
-			var provStr string
-			var tot int64
-			var cost float64
-			if err := rows.Scan(&hour, &provStr, &tot, &cost); err != nil {
+			var provStr, modelName string
+			var agg bucketAggRow
+			if err := rows.Scan(&hour, &provStr, &modelName,
+				&agg.input, &agg.output, &agg.cacheRead, &agg.cacheWrite,
+				&agg.reasoning, &agg.cost, &agg.count); err != nil {
 				return nil, err
 			}
+			agg.prov = model.Provider(provStr)
+			agg.modelName = modelName
 			if hour >= 0 && hour < 24 {
-				addToBucket(&buckets[hour], model.Provider(provStr), tot, cost)
+				addRowToBucket(&buckets[hour], agg)
 			}
 		}
+		finalizeBuckets(buckets)
 		return buckets, rows.Err()
 
 	case model.RangeWeek, model.RangeMonth:
-		days := 7
-		if r == model.RangeMonth {
-			days = 30
-		}
-		buckets := make([]model.TrendBucket, days)
-		idxByDay := make(map[string]int, days)
-		start := todayStart.AddDate(0, 0, -(days - 1))
-		for i := 0; i < days; i++ {
-			d := start.AddDate(0, 0, i)
+		var buckets []model.TrendBucket
+		idxByDay := make(map[string]int, 32)
+		for d := winStart; d.Before(winEnd); d = d.AddDate(0, 0, 1) {
 			key := d.Format("2006-01-02")
-			buckets[i] = newTrendBucket(key, d.Format("01/02"), d)
-			idxByDay[key] = i
+			idxByDay[key] = len(buckets)
+			buckets = append(buckets, newTrendBucket(key, d.Format("01/02"), "day", d))
 		}
-		q := `SELECT day_local, provider,
-				COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0),
-				COALESCE(SUM(cost_usd), 0)
-			FROM usage_events` + where + ` GROUP BY day_local, provider`
+		q := `SELECT day_local, provider, model,
+				COALESCE(SUM(input_tokens), 0),
+				COALESCE(SUM(output_tokens), 0),
+				COALESCE(SUM(cache_read_tokens), 0),
+				COALESCE(SUM(cache_write_tokens), 0),
+				COALESCE(SUM(reasoning_tokens), 0),
+				COALESCE(SUM(cost_usd), 0),
+				COUNT(*)
+			FROM usage_events` + where + ` GROUP BY day_local, provider, model`
 		rows, err := s.db.QueryContext(ctx, q, args...)
 		if err != nil {
 			return nil, err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var day, provStr string
-			var tot int64
-			var cost float64
-			if err := rows.Scan(&day, &provStr, &tot, &cost); err != nil {
+			var day, provStr, modelName string
+			var agg bucketAggRow
+			if err := rows.Scan(&day, &provStr, &modelName,
+				&agg.input, &agg.output, &agg.cacheRead, &agg.cacheWrite,
+				&agg.reasoning, &agg.cost, &agg.count); err != nil {
 				return nil, err
 			}
+			agg.prov = model.Provider(provStr)
+			agg.modelName = modelName
 			if idx, ok := idxByDay[day]; ok {
-				addToBucket(&buckets[idx], model.Provider(provStr), tot, cost)
+				addRowToBucket(&buckets[idx], agg)
 			}
 		}
+		finalizeBuckets(buckets)
 		return buckets, rows.Err()
 
 	default: // RangeAll
-		q := `SELECT day_local, provider,
-				COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0),
-				COALESCE(SUM(cost_usd), 0)
-			FROM usage_events` + where + ` GROUP BY day_local, provider ORDER BY day_local ASC`
+		q := `SELECT day_local, provider, model,
+				COALESCE(SUM(input_tokens), 0),
+				COALESCE(SUM(output_tokens), 0),
+				COALESCE(SUM(cache_read_tokens), 0),
+				COALESCE(SUM(cache_write_tokens), 0),
+				COALESCE(SUM(reasoning_tokens), 0),
+				COALESCE(SUM(cost_usd), 0),
+				COUNT(*)
+			FROM usage_events` + where + ` GROUP BY day_local, provider, model ORDER BY day_local ASC`
 		rows, err := s.db.QueryContext(ctx, q, args...)
 		if err != nil {
 			return nil, err
 		}
 		defer rows.Close()
 
-		type dayRow struct {
-			day  time.Time
-			prov model.Provider
-			tot  int64
-			cost float64
+		type dayAggRow struct {
+			day time.Time
+			agg bucketAggRow
 		}
-		var raw []dayRow
+		var raw []dayAggRow
 		for rows.Next() {
-			var dayStr, provStr string
-			var tot int64
-			var cost float64
-			if err := rows.Scan(&dayStr, &provStr, &tot, &cost); err != nil {
+			var dayStr, provStr, modelName string
+			var agg bucketAggRow
+			if err := rows.Scan(&dayStr, &provStr, &modelName,
+				&agg.input, &agg.output, &agg.cacheRead, &agg.cacheWrite,
+				&agg.reasoning, &agg.cost, &agg.count); err != nil {
 				return nil, err
 			}
 			d, err := time.ParseInLocation("2006-01-02", dayStr, s.loc)
 			if err != nil {
 				continue
 			}
-			raw = append(raw, dayRow{day: d, prov: model.Provider(provStr), tot: tot, cost: cost})
+			agg.prov = model.Provider(provStr)
+			agg.modelName = modelName
+			raw = append(raw, dayAggRow{day: d, agg: agg})
 		}
 		if err := rows.Err(); err != nil {
 			return nil, err
@@ -423,14 +554,15 @@ func (s *Store) queryTrend(ctx context.Context, r model.TimeRange, nowLocal time
 			for i := 0; i < spanDays; i++ {
 				d := minDay.AddDate(0, 0, i)
 				k := d.Format("2006-01-02")
-				buckets[i] = newTrendBucket(k, d.Format("01/02"), d)
+				buckets[i] = newTrendBucket(k, d.Format("01/02"), "day", d)
 				idxByKey[k] = i
 			}
 			for _, r := range raw {
 				if idx, ok := idxByKey[r.day.Format("2006-01-02")]; ok {
-					addToBucket(&buckets[idx], r.prov, r.tot, r.cost)
+					addRowToBucket(&buckets[idx], r.agg)
 				}
 			}
+			finalizeBuckets(buckets)
 			return buckets, nil
 
 		case spanDays <= 180:
@@ -442,14 +574,15 @@ func (s *Store) queryTrend(ctx context.Context, r model.TimeRange, nowLocal time
 			for w := startWeek; !w.After(endWeek); w = w.AddDate(0, 0, 7) {
 				k := w.Format("2006-01-02")
 				idxByKey[k] = len(buckets)
-				buckets = append(buckets, newTrendBucket(k, w.Format("01/02"), w))
+				buckets = append(buckets, newTrendBucket(k, w.Format("01/02"), "week", w))
 			}
 			for _, r := range raw {
 				k := mondayOf(r.day).Format("2006-01-02")
 				if idx, ok := idxByKey[k]; ok {
-					addToBucket(&buckets[idx], r.prov, r.tot, r.cost)
+					addRowToBucket(&buckets[idx], r.agg)
 				}
 			}
+			finalizeBuckets(buckets)
 			return buckets, nil
 
 		default:
@@ -461,14 +594,15 @@ func (s *Store) queryTrend(ctx context.Context, r model.TimeRange, nowLocal time
 			for m := startMonth; !m.After(endMonth); m = m.AddDate(0, 1, 0) {
 				k := m.Format("2006-01")
 				idxByKey[k] = len(buckets)
-				buckets = append(buckets, newTrendBucket(k, m.Format("2006-01"), m))
+				buckets = append(buckets, newTrendBucket(k, m.Format("2006-01"), "month", m))
 			}
 			for _, r := range raw {
 				k := r.day.Format("2006-01")
 				if idx, ok := idxByKey[k]; ok {
-					addToBucket(&buckets[idx], r.prov, r.tot, r.cost)
+					addRowToBucket(&buckets[idx], r.agg)
 				}
 			}
+			finalizeBuckets(buckets)
 			return buckets, nil
 		}
 	}
@@ -482,21 +616,59 @@ func mondayOf(d time.Time) time.Time {
 	return d.AddDate(0, 0, -(wd - 1))
 }
 
-func newTrendBucket(key, label string, start time.Time) model.TrendBucket {
+func newTrendBucket(key, label, granularity string, start time.Time) model.TrendBucket {
 	return model.TrendBucket{
 		Key:            key,
 		Label:          label,
+		Granularity:    granularity,
 		Start:          start,
 		ByProvider:     make(map[model.Provider]int64, 3),
 		CostByProvider: make(map[model.Provider]float64, 3),
 	}
 }
 
-func addToBucket(b *model.TrendBucket, p model.Provider, tot int64, cost float64) {
+func addRowToBucket(b *model.TrendBucket, agg bucketAggRow) {
+	tot := agg.input + agg.output + agg.cacheRead + agg.cacheWrite
 	b.TotalTokens += tot
-	b.CostUSD += cost
-	b.ByProvider[p] += tot
-	b.CostByProvider[p] += cost
+	b.InputTokens += agg.input
+	b.OutputTokens += agg.output
+	b.CacheReadTokens += agg.cacheRead
+	b.CacheWriteTokens += agg.cacheWrite
+	b.ReasoningTokens += agg.reasoning
+	b.CostUSD += agg.cost
+	b.EventCount += agg.count
+	b.ByProvider[agg.prov] += tot
+	b.CostByProvider[agg.prov] += agg.cost
+
+	// Merge into per-bucket model list (may receive multiple days in week/month buckets).
+	for i := range b.Models {
+		if b.Models[i].Provider == agg.prov && b.Models[i].Model == agg.modelName {
+			b.Models[i].TotalTokens += tot
+			b.Models[i].CostUSD += agg.cost
+			return
+		}
+	}
+	if tot > 0 {
+		b.Models = append(b.Models, model.BucketModelStat{
+			Provider:    agg.prov,
+			Model:       agg.modelName,
+			TotalTokens: tot,
+			CostUSD:     agg.cost,
+		})
+	}
+}
+
+func finalizeBuckets(buckets []model.TrendBucket) {
+	for i := range buckets {
+		if len(buckets[i].Models) > 1 {
+			sort.Slice(buckets[i].Models, func(a, b int) bool {
+				if buckets[i].Models[a].TotalTokens != buckets[i].Models[b].TotalTokens {
+					return buckets[i].Models[a].TotalTokens > buckets[i].Models[b].TotalTokens
+				}
+				return buckets[i].Models[a].Model < buckets[i].Models[b].Model
+			})
+		}
+	}
 }
 
 func (s *Store) readMeta(ctx context.Context) model.ScanMeta {

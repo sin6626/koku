@@ -16,7 +16,7 @@ func TestNormalizeProjectName(t *testing.T) {
 		{"/Users/sin", OtherProjectName},
 		{"/private/tmp", OtherProjectName},
 		{"/Users/sin/.t3/scratch/2026-11-27-foo", OtherProjectName},
-		{"/Users/sin/.orca/bots/bot", OtherProjectName},
+		{"/Users/demo/.orca/bots/assistant", "Orca · assistant"},
 		{"/Users/sin/Library/Application Support/Claude/scratch-workspaces/abc", OtherProjectName},
 
 		// Orca worktrees collapse to repo name
@@ -37,10 +37,12 @@ func TestNormalizeProjectName(t *testing.T) {
 		// file:// URIs from Antigravity
 		{"file:///Users/sin/Documents/Project/SinProject/CarbonTest", "CarbonTest"},
 		{"file:///Users/sin/orca/workspaces/Suzuri/feature-a", "Suzuri"},
+		{"file:///Users/demo/.orca/bots/assistant", "Orca · assistant"},
 
 		// Encoded Claude project directories fallback
 		{"-Users-sin", OtherProjectName},
 		{"-Users-sin--t3-scratch-2026-11-27-1-0f6b4119", OtherProjectName},
+		{"-Users-sin--orca-bots-helper", "Orca · helper"},
 		{"-Users-sin-Documents-Project-PlateCompany-plate", "plate"},
 		{"-Users-sin-Documents-Project-PlateCompany-plate--claude-worktrees-beta-workflow-fc2a31", "plate"},
 		{"-Users-sin-Documents-Project-SinProject-Ottie--claude-worktrees-dreamy-563050", "Ottie"},
@@ -54,11 +56,27 @@ func TestNormalizeProjectName(t *testing.T) {
 	}
 }
 
+func TestNormalizeProjectNameOrcaBotJSON(t *testing.T) {
+	root := t.TempDir()
+	botDir := filepath.Join(root, ".orca", "bots", "x")
+	if err := os.MkdirAll(filepath.Join(botDir, "scratch"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(botDir, "bot.json"), []byte(`{"id":"1","name":"久遠真"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both bot root and nested scratch subdir must resolve to "Orca · 久遠真".
+	if got := NormalizeProjectName("file://" + botDir); got != "Orca · 久遠真" {
+		t.Fatalf("NormalizeProjectName(botDir) = %q, want %q", got, "Orca · 久遠真")
+	}
+	if got := NormalizeProjectName(filepath.Join(botDir, "scratch")); got != "Orca · 久遠真" {
+		t.Fatalf("NormalizeProjectName(botDir/scratch) = %q, want %q", got, "Orca · 久遠真")
+	}
+}
+
 func TestNormalizeProjectNameRealGitWorktree(t *testing.T) {
 	root := t.TempDir()
-	// Simulate /tmp/.../MyRepo/.git/worktrees/feat-x and a worktree at /tmp/.../wt-feat/sub
-	// Note: t.TempDir() on macOS is under /var/folders (excluded by /private/var),
-	// so test resolveGitRepoName directly.
 	mainRepo := filepath.Join(root, "MyMainRepo")
 	wtDir := filepath.Join(root, "custom-wt", "sub")
 	if err := os.MkdirAll(filepath.Join(mainRepo, ".git", "worktrees", "feat"), 0o755); err != nil {

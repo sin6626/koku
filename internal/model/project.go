@@ -1,20 +1,25 @@
 package model
 
 import (
+	"encoding/json"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 )
 
 // OtherProjectName is the fallback bucket for non-project directories
 // (home directory, scratch spaces, temporary folders, or empty paths).
 const OtherProjectName = "其他 / 个人空间"
 
+var orcaBotNameCache sync.Map // map[string]string (botDir -> displayName)
+
 // NormalizeProjectName maps a raw working directory path, file:// URI, or
 // encoded Claude project directory name to a canonical repository/project name.
 // Git worktrees (such as ~/orca/workspaces/<repo>/<branch> or
 // <repo>/.claude/worktrees/<name>) collapse to <repo>.
+// Orca bot workspaces (~/.orca/bots/<slug>) resolve to "Orca · <bot.json name>".
 func NormalizeProjectName(raw string) string {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -46,16 +51,22 @@ func NormalizeProjectName(raw string) string {
 }
 
 func normalizeFSPath(clean string) string {
-	// Reject root, temp, and scratch directories immediately.
 	if clean == "/" || clean == "." {
-		return OtherProjectName
-	}
-	if isScratchOrSystemPath(clean) {
 		return OtherProjectName
 	}
 
 	parts := splitPathParts(clean)
 	if len(parts) == 0 {
+		return OtherProjectName
+	}
+
+	// 0. Orca bots: .../.orca/bots/<slug>(/...) -> "Orca · <bot name or slug>"
+	if name, ok := resolveOrcaBotFromParts(parts); ok {
+		return name
+	}
+
+	// Reject temp and scratch directories.
+	if isScratchOrSystemPath(clean) {
 		return OtherProjectName
 	}
 
@@ -120,6 +131,51 @@ func normalizeFSPath(clean string) string {
 	return OtherProjectName
 }
 
+// resolveOrcaBotFromParts extracts .../.orca/bots/<slug> and resolves its display
+// name from <botDir>/bot.json when present, falling back to "Orca · <slug>".
+func resolveOrcaBotFromParts(parts []string) (string, bool) {
+	for i := 0; i+2 < len(parts); i++ {
+		if parts[i] == ".orca" && parts[i+1] == "bots" {
+			slug := strings.TrimSpace(parts[i+2])
+			if slug == "" {
+				return "", false
+			}
+			botDir := "/" + filepath.Join(parts[:i+3]...)
+			return formatOrcaBotName(botDir, slug), true
+		}
+	}
+	return "", false
+}
+
+func formatOrcaBotName(botDir, slug string) string {
+	if cached, ok := orcaBotNameCache.Load(botDir); ok {
+		if name, ok := cached.(string); ok && name != "" {
+			return name
+		}
+	}
+	name := readOrcaBotDisplayName(botDir)
+	if name == "" {
+		name = slug
+	}
+	label := "Orca · " + name
+	orcaBotNameCache.Store(botDir, label)
+	return label
+}
+
+func readOrcaBotDisplayName(botDir string) string {
+	data, err := os.ReadFile(filepath.Join(botDir, "bot.json"))
+	if err != nil {
+		return ""
+	}
+	var cfg struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return ""
+	}
+	return strings.TrimSpace(cfg.Name)
+}
+
 func isScratchOrSystemPath(clean string) bool {
 	lower := strings.ToLower(clean)
 	// Never treat repo-nested .claude/worktrees as a system/scratch path.
@@ -139,7 +195,6 @@ func isScratchOrSystemPath(clean string) bool {
 	}
 	markers := []string{
 		"/.t3/scratch/",
-		"/.orca/bots/",
 		"/library/application support/claude/scratch-workspaces/",
 		"/.gemini/",
 		"/.codex/",
@@ -215,9 +270,23 @@ func resolveGitRepoName(dir string) (string, bool) {
 
 func normalizeEncodedClaudeDir(encoded string) string {
 	lower := strings.ToLower(encoded)
+	if idx := strings.Index(lower, "--orca-bots-"); idx >= 0 {
+		slug := encoded[idx+len("--orca-bots-"):]
+		if dash := strings.IndexByte(slug, '-'); dash > 0 {
+			slug = slug[:dash]
+		}
+		slug = strings.TrimSpace(slug)
+		if slug != "" {
+			home, _ := os.UserHomeDir()
+			if home != "" {
+				return formatOrcaBotName(filepath.Join(home, ".orca", "bots", slug), slug)
+			}
+			return "Orca · " + slug
+		}
+		return OtherProjectName
+	}
 	if strings.Contains(lower, "--t3-scratch-") ||
-		strings.Contains(lower, "scratch-workspaces") ||
-		strings.Contains(lower, "--orca-bots-") {
+		strings.Contains(lower, "scratch-workspaces") {
 		return OtherProjectName
 	}
 
