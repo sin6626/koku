@@ -39,7 +39,9 @@
   - `UsageEvent` 统一口径：`InputTokens` 为**非缓存输入**，`TotalTokens = Input + Output + CacheRead + CacheWrite`（`ReasoningTokens` 属于 `OutputTokens` 子项，不重复叠加）。
   - **Codex** 原始 `input_tokens` 包含 `cached_input_tokens`，解析器自动扣除 `cached_input_tokens` 避免双计。
   - **Antigravity** 除 `transcript.jsonl` 外，已支持纯 Go protobuf wire 解码只读补解缺失 transcript 的 `~/.gemini/antigravity-cli/conversations/*.db` 与 `~/.gemini/antigravity/conversations/*.db`（静态库使用 `immutable=1`，含活跃 `-wal` 时拷贝只读快照，绝不触碰目标文件）。
-  - **校验命令**：`CGO_ENABLED=0 go test ./...`、`CGO_ENABLED=0 go build ./...`、`CGO_ENABLED=0 go run ./cmd/koku-check`。
+  - **项目归属归并（SchemaVersion = 4）**：除 Git worktree / `Documents/Project/<Org>/<repo>` 归并外，自动识别 `~/.orca/bots/<slug>` 并读取 `bot.json` 展示为 `Orca · <name>`（回退 `Orca · <slug>`），避免真实 bot 工作区落入 `其他 / 个人空间`。
+  - **视觉色系约定（v0.2）**：模型拆解与 Tooltip 使用同族确定性明度色阶（`Palette.ModelColor`），项目排行使用独立中性石墨/石板灰阶梯（`Palette.ProjectRankColor`），两者严格区隔；支持四维联动筛选（时间 × 源头 × 模型 × 项目）、自然日/周/月步进导航、柱体点击下钻、环比变化、`Token / 金额` 排序切换与 `⌘C` 视图摘要复制。
+  - **校验命令**：`CGO_ENABLED=0 go vet ./...`、`CGO_ENABLED=0 go test ./...`、`go test -race ./...`、`CGO_ENABLED=0 go build ./...`、`CGO_ENABLED=0 go run ./cmd/koku-check`。
 
 ## 资产目录
 
