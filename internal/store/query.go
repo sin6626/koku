@@ -684,3 +684,235 @@ func (s *Store) readMeta(ctx context.Context) model.ScanMeta {
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM usage_events`).Scan(&m.TotalEvents)
 	return m
 }
+
+// QueryHeatmap returns a GitHub-style daily token heatmap covering the last N
+// calendar weeks (aligned Monday-to-Sunday, ending on filter.Now's local date).
+// It respects Provider, Model, and ProjectName filters while ignoring Range/Offset.
+func (s *Store) QueryHeatmap(ctx context.Context, filter model.QueryFilter, weeks int) (model.HeatmapData, error) {
+	if weeks <= 0 {
+		weeks = 26
+	}
+	now := filter.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	nowLocal := now.In(s.loc)
+	todayStart := time.Date(nowLocal.Year(), nowLocal.Month(), nowLocal.Day(), 0, 0, 0, 0, s.loc)
+	curMonday := mondayOf(todayStart)
+	startDate := curMonday.AddDate(0, 0, -(weeks-1)*7)
+	endExclusive := todayStart.AddDate(0, 0, 1)
+
+	startDay := startDate.Format("2006-01-02")
+	endDay := todayStart.Format("2006-01-02")
+	endExclusiveDay := endExclusive.Format("2006-01-02")
+
+	byDay, err := s.queryDailyActivity(ctx, filter.Provider, filter.Model, filter.ProjectName, startDay, endExclusiveDay)
+	if err != nil {
+		return model.HeatmapData{}, err
+	}
+
+	var days []model.HeatmapDay
+	var nonZero []int64
+	var activeDays int
+	var peakDay string
+	var peakTokens int64
+
+	for d := startDate; !d.After(todayStart); d = d.AddDate(0, 0, 1) {
+		key := d.Format("2006-01-02")
+		item := byDay[key]
+		item.Day = key
+		item.Date = d
+		if item.TotalTokens > 0 {
+			activeDays++
+			nonZero = append(nonZero, item.TotalTokens)
+			if item.TotalTokens > peakTokens {
+				peakTokens = item.TotalTokens
+				peakDay = key
+			}
+		}
+		days = append(days, item)
+	}
+
+	thresholds := computeHeatmapThresholds(nonZero)
+	uniformNonZero := len(nonZero) > 0 && nonZero[0] == nonZero[len(nonZero)-1]
+	for i := range days {
+		days[i].Level = classifyHeatmapLevel(days[i].TotalTokens, thresholds, uniformNonZero)
+	}
+
+	curStreak, longestStreak := computeStreaks(days)
+
+	return model.HeatmapData{
+		Weeks:         weeks,
+		StartDay:      startDay,
+		EndDay:        endDay,
+		Days:          days,
+		ActiveDays:    activeDays,
+		CurrentStreak: curStreak,
+		LongestStreak: longestStreak,
+		PeakDay:       peakDay,
+		PeakTokens:    peakTokens,
+		Thresholds:    thresholds,
+	}, nil
+}
+
+// QueryMonthActivity returns daily token totals and intensity levels for every
+// active day in the given calendar month (plus up to 7 adjacent leading/trailing
+// days shown in a 6-week calendar grid), respecting Provider, Model, and ProjectName.
+func (s *Store) QueryMonthActivity(ctx context.Context, filter model.QueryFilter, year int, month time.Month) (map[string]model.HeatmapDay, error) {
+	firstOfMonth := time.Date(year, month, 1, 0, 0, 0, 0, s.loc)
+	// Include leading/trailing days visible in the Monday-based calendar month grid.
+	gridStart := mondayOf(firstOfMonth)
+	lastOfMonth := firstOfMonth.AddDate(0, 1, -1)
+	gridEndExclusive := lastOfMonth.AddDate(0, 0, 8)
+
+	byDay, err := s.queryDailyActivity(
+		ctx,
+		filter.Provider,
+		filter.Model,
+		filter.ProjectName,
+		gridStart.Format("2006-01-02"),
+		gridEndExclusive.Format("2006-01-02"),
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	var nonZero []int64
+	for _, item := range byDay {
+		if item.TotalTokens > 0 {
+			nonZero = append(nonZero, item.TotalTokens)
+		}
+	}
+	thresholds := computeHeatmapThresholds(nonZero)
+	uniformNonZero := len(nonZero) > 0 && nonZero[0] == nonZero[len(nonZero)-1]
+	for k, item := range byDay {
+		if d, perr := time.ParseInLocation("2006-01-02", k, s.loc); perr == nil {
+			item.Date = d
+		}
+		item.Level = classifyHeatmapLevel(item.TotalTokens, thresholds, uniformNonZero)
+		byDay[k] = item
+	}
+	return byDay, nil
+}
+
+func (s *Store) queryDailyActivity(ctx context.Context, provider model.Provider, modelName, projectName, startDay, endExclusiveDay string) (map[string]model.HeatmapDay, error) {
+	where, args := buildWhereClause(provider, modelName, projectName, startDay, endExclusiveDay, 0, 0)
+	q := `SELECT day_local,
+			COALESCE(SUM(input_tokens), 0),
+			COALESCE(SUM(output_tokens), 0),
+			COALESCE(SUM(cache_read_tokens), 0),
+			COALESCE(SUM(cache_write_tokens), 0),
+			COALESCE(SUM(reasoning_tokens), 0),
+			COALESCE(SUM(cost_usd), 0),
+			COUNT(*),
+			COUNT(DISTINCT session_id)
+		FROM usage_events` + where + `
+		GROUP BY day_local
+		ORDER BY day_local ASC`
+
+	rows, err := s.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string]model.HeatmapDay)
+	for rows.Next() {
+		var d model.HeatmapDay
+		if err := rows.Scan(
+			&d.Day,
+			&d.InputTokens,
+			&d.OutputTokens,
+			&d.CacheReadTokens,
+			&d.CacheWriteTokens,
+			&d.ReasoningTokens,
+			&d.CostUSD,
+			&d.Requests,
+			&d.Sessions,
+		); err != nil {
+			return nil, err
+		}
+		d.TotalTokens = d.InputTokens + d.OutputTokens + d.CacheReadTokens + d.CacheWriteTokens
+		out[d.Day] = d
+	}
+	return out, rows.Err()
+}
+
+// computeHeatmapThresholds computes 4 intensity cutoffs from non-zero daily totals
+// using quantiles (P25 / P50 / P78) so a single extreme spike day never flattens
+// all normal active days into the palest shade.
+func computeHeatmapThresholds(nonZero []int64) [4]int64 {
+	if len(nonZero) == 0 {
+		return [4]int64{}
+	}
+	sort.Slice(nonZero, func(i, j int) bool { return nonZero[i] < nonZero[j] })
+	c1 := quantileInt64(nonZero, 0.25)
+	c2 := quantileInt64(nonZero, 0.50)
+	c3 := quantileInt64(nonZero, 0.78)
+	return [4]int64{1, c1, c2, c3}
+}
+
+func quantileInt64(sorted []int64, p float64) int64 {
+	n := len(sorted)
+	if n == 0 {
+		return 0
+	}
+	if n == 1 {
+		return sorted[0]
+	}
+	pos := p * float64(n-1)
+	lo := int(pos)
+	hi := lo + 1
+	if hi >= n {
+		return sorted[n-1]
+	}
+	frac := pos - float64(lo)
+	return int64(float64(sorted[lo]) + frac*float64(sorted[hi]-sorted[lo]))
+}
+
+func classifyHeatmapLevel(tokens int64, thresholds [4]int64, uniformNonZero bool) int {
+	if tokens <= 0 {
+		return 0
+	}
+	if uniformNonZero {
+		return 3
+	}
+	switch {
+	case tokens <= thresholds[1]:
+		return 1
+	case tokens <= thresholds[2]:
+		return 2
+	case tokens <= thresholds[3]:
+		return 3
+	default:
+		return 4
+	}
+}
+
+func computeStreaks(days []model.HeatmapDay) (current, longest int) {
+	run := 0
+	for _, d := range days {
+		if d.TotalTokens > 0 {
+			run++
+			if run > longest {
+				longest = run
+			}
+		} else {
+			run = 0
+		}
+	}
+	if len(days) == 0 {
+		return 0, longest
+	}
+	// Current streak counts backwards from today; if today has 0 so far,
+	// preserve an ongoing streak that was active through yesterday.
+	idx := len(days) - 1
+	if days[idx].TotalTokens == 0 && idx > 0 && days[idx-1].TotalTokens > 0 {
+		idx--
+	}
+	for idx >= 0 && days[idx].TotalTokens > 0 {
+		current++
+		idx--
+	}
+	return current, longest
+}

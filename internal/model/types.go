@@ -191,6 +191,36 @@ type ScanMeta struct {
 	TotalEvents    int64
 }
 
+// HeatmapDay aggregates token usage for a single local calendar date (YYYY-MM-DD).
+type HeatmapDay struct {
+	Day              string    // "YYYY-MM-DD" in local timezone
+	Date             time.Time // midnight local time
+	TotalTokens      int64
+	InputTokens      int64
+	OutputTokens     int64
+	CacheReadTokens  int64
+	CacheWriteTokens int64
+	ReasoningTokens  int64
+	CostUSD          float64
+	Requests         int64
+	Sessions         int64
+	Level            int // 0..4 intensity tier
+}
+
+// HeatmapData holds a GitHub-style daily token heatmap grid and summary metadata.
+type HeatmapData struct {
+	Weeks         int          // number of Monday-Sunday columns (e.g. 26 or 52)
+	StartDay      string       // Monday of first column ("YYYY-MM-DD")
+	EndDay        string       // today ("YYYY-MM-DD")
+	Days          []HeatmapDay // chronologically ordered days from StartDay through EndDay
+	ActiveDays    int          // days with TotalTokens > 0 in window
+	CurrentStreak int          // consecutive active days up to today (or yesterday if today is still 0)
+	LongestStreak int          // longest consecutive active streak within window
+	PeakDay       string       // "YYYY-MM-DD" of highest-token day in window
+	PeakTokens    int64        // TotalTokens of PeakDay
+	Thresholds    [4]int64     // quantile thresholds separating L1..L4
+}
+
 // DashboardData is the complete payload rendered by the UI.
 type DashboardData struct {
 	Filter      QueryFilter
