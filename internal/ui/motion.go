@@ -108,6 +108,15 @@ func gentleChipRevealTransition() ui.ElementTransition {
 	}
 }
 
+func gentlePopoverTransition() ui.ElementTransition {
+	anim := SpringGentle
+	return ui.ElementTransition{
+		Animation: &anim,
+		Enter:     &ui.Motion{Y: -6, Scale: 0.96, Opacity: 0},
+		Exit:      &ui.Motion{Y: -4, Scale: 0.97, Opacity: 0},
+	}
+}
+
 // animatePalette interpolates theme surfaces, borders, text, and chart tokens in Oklab space.
 func animatePalette(root ui.Element, target Palette) Palette {
 	pal := Palette{
@@ -130,6 +139,10 @@ func animatePalette(root ui.Element, target Palette) Palette {
 		PillActiveBorder: root.AnimateColor("pal-pill-active-border", target.PillActiveBorder, SpringSmoothColor),
 		TooltipBg:        root.AnimateColor("pal-tooltip-bg", target.TooltipBg, SpringSmoothColor),
 		TooltipBorder:    root.AnimateColor("pal-tooltip-border", target.TooltipBorder, SpringSmoothColor),
+		PopoverBg:        root.AnimateColor("pal-popover-bg", target.PopoverBg, SpringSmoothColor),
+		PopoverBorder:    root.AnimateColor("pal-popover-border", target.PopoverBorder, SpringSmoothColor),
+		SelectedBg:       root.AnimateColor("pal-selected-bg", target.SelectedBg, SpringSmoothColor),
+		SelectedText:     root.AnimateColor("pal-selected-text", target.SelectedText, SpringSmoothColor),
 		TrackBg:          root.AnimateColor("pal-track-bg", target.TrackBg, SpringSmoothColor),
 		GridLine:         root.AnimateColor("pal-grid-line", target.GridLine, SpringSmoothColor),
 		SegmentBg:        root.AnimateColor("pal-segment-bg", target.SegmentBg, SpringSmoothColor),
@@ -152,6 +165,9 @@ func animatePalette(root ui.Element, target Palette) Palette {
 	}
 	for i := range pal.ProjectRamp {
 		pal.ProjectRamp[i] = root.AnimateColor(fmt.Sprintf("pal-pr-%d", i), target.ProjectRamp[i], SpringSmoothColor)
+	}
+	for i := range pal.HeatmapLevels {
+		pal.HeatmapLevels[i] = root.AnimateColor(fmt.Sprintf("pal-hm-%d", i), target.HeatmapLevels[i], SpringSmoothColor)
 	}
 	return pal
 }

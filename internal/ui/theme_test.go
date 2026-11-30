@@ -50,6 +50,11 @@ func TestRestrainedMonochromeControls(t *testing.T) {
 				"PillActiveBorder": pal.PillActiveBorder,
 				"TooltipBg":        pal.TooltipBg,
 				"TooltipBorder":    pal.TooltipBorder,
+				"PopoverBg":        pal.PopoverBg,
+				"PopoverBorder":    pal.PopoverBorder,
+				"SelectedBg":       pal.SelectedBg,
+				"SelectedText":     pal.SelectedText,
+				"Theme.Inverse":    theme.Inverse,
 				"SegmentBg":        pal.SegmentBg,
 				"SegmentActive":    pal.SegmentActive,
 			}
@@ -59,7 +64,42 @@ func TestRestrainedMonochromeControls(t *testing.T) {
 						tc.name, name, col.R, col.G, col.B, spread)
 				}
 			}
+			if tc.dark {
+				// Dark mode popover & native tooltip background must remain dark (never glaring white).
+				if luma := perceivedLuma(pal.PopoverBg); luma > 60 {
+					t.Errorf("dark PopoverBg too bright: luma=%.1f", luma)
+				}
+				if luma := perceivedLuma(theme.Inverse); luma > 70 {
+					t.Errorf("dark Theme.Inverse (tooltip) too bright: luma=%.1f", luma)
+				}
+			}
 		})
+	}
+}
+
+func TestHeatmapPaletteSpec(t *testing.T) {
+	_, light := BuildTheme(false)
+	_, dark := BuildTheme(true)
+
+	wantLight := [5]mygoui.Color{
+		mygoui.Hex("#ECEEF2"),
+		mygoui.Hex("#D4EBDF"),
+		mygoui.Hex("#97D3B7"),
+		mygoui.Hex("#58B28D"),
+		mygoui.Hex("#2E8262"),
+	}
+	wantDark := [5]mygoui.Color{
+		mygoui.Hex("#22262E"),
+		mygoui.Hex("#1C3D33"),
+		mygoui.Hex("#26614D"),
+		mygoui.Hex("#358C6E"),
+		mygoui.Hex("#4BB791"),
+	}
+	if light.HeatmapLevels != wantLight {
+		t.Errorf("light HeatmapLevels = %+v, want %+v", light.HeatmapLevels, wantLight)
+	}
+	if dark.HeatmapLevels != wantDark {
+		t.Errorf("dark HeatmapLevels = %+v, want %+v", dark.HeatmapLevels, wantDark)
 	}
 }
 

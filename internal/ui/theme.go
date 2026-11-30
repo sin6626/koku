@@ -29,6 +29,10 @@ type Palette struct {
 	PillActiveBorder ui.Color
 	TooltipBg        ui.Color
 	TooltipBorder    ui.Color
+	PopoverBg        ui.Color
+	PopoverBorder    ui.Color
+	SelectedBg       ui.Color
+	SelectedText     ui.Color
 	TrackBg          ui.Color
 	GridLine         ui.Color
 	SegmentBg        ui.Color
@@ -49,6 +53,9 @@ type Palette struct {
 
 	// Independent neutral graphite/slate ramp exclusively for project rankings.
 	ProjectRamp [6]ui.Color
+
+	// Low-saturation 5-level green scale exclusively for daily token heatmap & calendar activity dots.
+	HeatmapLevels [5]ui.Color
 }
 
 // ProviderColor returns the low-saturation signature color for a provider.
@@ -209,6 +216,10 @@ func BuildTheme(dark bool) (*ui.Theme, Palette) {
 			PillActiveBorder: ui.Hex("#485060"),
 			TooltipBg:        ui.Hex("#232730"),
 			TooltipBorder:    ui.Hex("#3E4654"),
+			PopoverBg:        ui.Hex("#1E2229"),
+			PopoverBorder:    ui.Hex("#343A46"),
+			SelectedBg:       ui.Hex("#E5E7EB"),
+			SelectedText:     ui.Hex("#141619"),
 			TrackBg:          ui.Hex("#2A2F38"),
 			GridLine:         ui.Hex("#252A33"),
 			SegmentBg:        ui.Hex("#20242B"),
@@ -248,6 +259,13 @@ func BuildTheme(dark bool) (*ui.Theme, Palette) {
 				ui.Hex("#7D8796"),
 				ui.Hex("#6B7280"),
 			},
+			HeatmapLevels: [5]ui.Color{
+				ui.Hex("#22262E"),
+				ui.Hex("#1C3D33"),
+				ui.Hex("#26614D"),
+				ui.Hex("#358C6E"),
+				ui.Hex("#4BB791"),
+			},
 		}
 		t := ui.DarkTheme()
 		t.Background = pal.Canvas
@@ -260,6 +278,12 @@ func BuildTheme(dark bool) (*ui.Theme, Palette) {
 		t.Accent = pal.Accent
 		t.AccentHover = ui.Hex("#E5E7EB")
 		t.AccentPressed = ui.Hex("#9CA3AF")
+		t.AccentText = ui.Hex("#141619")
+		// Keep native tooltips & focus rings strictly dark-coordinated (never glaring white or blue).
+		t.Inverse = pal.TooltipBg
+		t.InverseText = pal.TextPrimary
+		t.Focus = ui.Hex("#9CA3AF").Alpha(0.50)
+		t.Selection = ui.Hex("#9CA3AF").Alpha(0.26)
 		t.Radius = 8
 		t.FontSize = 13
 		return t, pal
@@ -285,6 +309,10 @@ func BuildTheme(dark bool) (*ui.Theme, Palette) {
 		PillActiveBorder: ui.Hex("#C5CCD6"),
 		TooltipBg:        ui.Hex("#FFFFFF"),
 		TooltipBorder:    ui.Hex("#D1D5DB"),
+		PopoverBg:        ui.Hex("#FFFFFF"),
+		PopoverBorder:    ui.Hex("#D1D5DB"),
+		SelectedBg:       ui.Hex("#1F242C"),
+		SelectedText:     ui.Hex("#FFFFFF"),
 		TrackBg:          ui.Hex("#ECEEF2"),
 		GridLine:         ui.Hex("#ECEEF2"),
 		SegmentBg:        ui.Hex("#EAECEF"),
@@ -324,6 +352,13 @@ func BuildTheme(dark bool) (*ui.Theme, Palette) {
 			ui.Hex("#8A94A3"),
 			ui.Hex("#9CA3AF"),
 		},
+		HeatmapLevels: [5]ui.Color{
+			ui.Hex("#ECEEF2"),
+			ui.Hex("#D4EBDF"),
+			ui.Hex("#97D3B7"),
+			ui.Hex("#58B28D"),
+			ui.Hex("#2E8262"),
+		},
 	}
 	t := ui.LightTheme()
 	t.Background = pal.Canvas
@@ -336,6 +371,10 @@ func BuildTheme(dark bool) (*ui.Theme, Palette) {
 	t.Accent = pal.Accent
 	t.AccentHover = ui.Hex("#1F2937")
 	t.AccentPressed = ui.Hex("#111827")
+	t.Inverse = ui.Hex("#1F242C")
+	t.InverseText = ui.Hex("#F9FAFB")
+	t.Focus = ui.Hex("#4B5563").Alpha(0.45)
+	t.Selection = ui.Hex("#4B5563").Alpha(0.18)
 	t.Radius = 8
 	t.FontSize = 13
 	return t, pal

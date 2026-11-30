@@ -47,6 +47,20 @@ type Dashboard struct {
 	copiedUntil     time.Time
 	copyTimer       *time.Timer
 
+	// Calendar popover state
+	calendarOpen     bool
+	calendarYear     int
+	calendarMonth    time.Month
+	calendarActivity map[string]model.HeatmapDay
+
+	// GitHub-style daily token heatmap state
+	heatmapWeeks        int
+	heatmap             model.HeatmapData
+	hoverHeatmapIdx     int
+	lastHoverHeatmapIdx int
+	heatmapHoverVisible bool
+	lastHeatmapCanvasW  float32
+
 	// Sync state & query snapshot
 	scanning            bool
 	scanErr             string
@@ -61,15 +75,18 @@ type Dashboard struct {
 // so the first rendered frame is populated with zero blocking delay.
 func NewDashboard(st *store.Store, prefsPath string, themeMode config.ThemeMode, persistPref bool) *Dashboard {
 	d := &Dashboard{
-		store:           st,
-		prefsPath:       prefsPath,
-		persistPref:     persistPref,
-		themeMode:       config.NormalizeThemeMode(string(themeMode)),
-		rangeMode:       model.RangeWeek,
-		modelsSort:      sortTokens,
-		projectsSort:    sortTokens,
-		hoverBucket:     -1,
-		lastHoverBucket: -1,
+		store:               st,
+		prefsPath:           prefsPath,
+		persistPref:         persistPref,
+		themeMode:           config.NormalizeThemeMode(string(themeMode)),
+		rangeMode:           model.RangeWeek,
+		modelsSort:          sortTokens,
+		projectsSort:        sortTokens,
+		hoverBucket:         -1,
+		lastHoverBucket:     -1,
+		heatmapWeeks:        26,
+		hoverHeatmapIdx:     -1,
+		lastHoverHeatmapIdx: -1,
 	}
 	d.reloadFromCache()
 	if d.hasTodayData() {
@@ -139,6 +156,10 @@ func (d *Dashboard) TriggerScan(forceFull bool) {
 			d.data = fresh
 			d.hasData = true
 			d.scanErr = ""
+			d.reloadHeatmap()
+			if d.calendarOpen {
+				d.reloadCalendarMonth()
+			}
 		}
 
 		if d.win != nil {
@@ -172,6 +193,9 @@ func (d *Dashboard) resetHover() {
 	d.hoverBucket = -1
 	d.lastHoverBucket = -1
 	d.hoverVisible = false
+	d.hoverHeatmapIdx = -1
+	d.lastHoverHeatmapIdx = -1
+	d.heatmapHoverVisible = false
 }
 
 func (d *Dashboard) reloadFromCache() {
@@ -188,6 +212,35 @@ func (d *Dashboard) reloadFromCache() {
 	if d.lastMeta.LastScanMS == 0 && data.Meta.LastScanMS > 0 {
 		d.lastMeta = data.Meta
 	}
+	d.reloadHeatmap()
+	if d.calendarOpen {
+		d.reloadCalendarMonth()
+	}
+}
+
+func (d *Dashboard) reloadHeatmap() {
+	if d.store == nil {
+		return
+	}
+	weeks := d.heatmapWeeks
+	if weeks <= 0 {
+		weeks = 26
+		d.heatmapWeeks = weeks
+	}
+	hm, err := d.store.QueryHeatmap(context.Background(), d.currentFilter(), weeks)
+	if err == nil {
+		d.heatmap = hm
+	}
+}
+
+func (d *Dashboard) reloadCalendarMonth() {
+	if d.store == nil || d.calendarYear == 0 || d.calendarMonth == 0 {
+		return
+	}
+	act, err := d.store.QueryMonthActivity(context.Background(), d.currentFilter(), d.calendarYear, d.calendarMonth)
+	if err == nil {
+		d.calendarActivity = act
+	}
 }
 
 func (d *Dashboard) stepPeriod(delta int) {
@@ -202,6 +255,7 @@ func (d *Dashboard) stepPeriod(delta int) {
 		return
 	}
 	d.periodOffset = next
+	d.calendarOpen = false
 	d.resetHover()
 	d.reloadFromCache()
 }
@@ -217,11 +271,13 @@ func (d *Dashboard) setPeriodOffset(offset int) {
 		return
 	}
 	d.periodOffset = offset
+	d.calendarOpen = false
 	d.resetHover()
 	d.reloadFromCache()
 }
 
 func (d *Dashboard) jumpToday() {
+	d.calendarOpen = false
 	if d.rangeMode == model.RangeAll {
 		d.rangeMode = model.RangeToday
 		d.periodOffset = 0
@@ -355,7 +411,7 @@ func (d *Dashboard) View(c *ui.Context) {
 	theme, targetPal := BuildTheme(d.isDark())
 	c.SetTheme(theme)
 
-	root := ui.Column(c.Key("koku-root")).Fill().Padding(14, 18, 16, 18).Gap(10)
+	root := ui.Column(c.Key("koku-root")).Fill().Padding(14, 18, 12, 18).Gap(10)
 	pal := animatePalette(root, targetPal)
 	root.Background(pal.Canvas).Children(func() {
 		d.renderTopBar(c, pal)
@@ -363,9 +419,14 @@ func (d *Dashboard) View(c *ui.Context) {
 		if d.scanErr != "" {
 			d.renderErrorBanner(c, pal)
 		}
-		d.renderKPIRow(c, pal)
-		d.renderTrendCard(c, pal)
-		d.renderBottomGrid(c, pal)
+		ui.Scroll(c.Key("main-scroll")).FillWidth().Grow(1).Children(func() {
+			ui.Column(c).FillWidth().Gap(10).Padding(0, 6, 8, 0).Children(func() {
+				d.renderKPIRow(c, pal)
+				d.renderTrendCard(c, pal)
+				d.renderBottomGrid(c, pal)
+				d.renderHeatmapCard(c, pal)
+			})
+		})
 	})
 }
 
@@ -416,6 +477,7 @@ func (d *Dashboard) renderTopBar(c *ui.Context, pal Palette) {
 						d.userPickedRange = true
 						d.rangeMode = item.mode
 						d.periodOffset = 0
+						d.calendarOpen = false
 						d.resetHover()
 						d.reloadFromCache()
 					}
@@ -475,7 +537,8 @@ func (d *Dashboard) renderTopBar(c *ui.Context, pal Palette) {
 				for _, m := range modes {
 					active := d.themeMode == m.mode
 					el := ui.Box(c.Key("theme-"+string(m.mode))).
-						Padding(4, 7.5).Radius(5).Cursor(ui.CursorPointer).Tooltip(m.tip)
+						Padding(4, 7.5).Radius(5).Cursor(ui.CursorPointer)
+					attachKokuTooltip(c, el, m.tip, pal)
 					hoverTarget := pal.CardHover.Alpha(0)
 					if !active && el.Hovered() {
 						hoverTarget = pal.CardHover
@@ -513,12 +576,14 @@ func (d *Dashboard) renderDateStepper(c *ui.Context, pal Palette, now time.Time)
 	periodLabel := FormatPeriodLabel(d.rangeMode, d.periodOffset, now)
 	atLatest := d.periodOffset >= 0
 
-	// Compact bordered stepper: <  今天 (11/29)  >
-	ui.Row(c.Key("date-stepper")).AlignItems(ui.Center).Background(pal.Card).
-		Border(1, pal.Border).Radius(7).Padding(2, 3).Gap(2).Children(func() {
+	// Compact bordered stepper: <  [📅 今天 (11/30) ▾]  >
+	stepper := ui.Row(c.Key("date-stepper")).AlignItems(ui.Center).Background(pal.Card).
+		Border(1, pal.Border).Radius(7).Padding(2, 3).Gap(2)
+	stepper.Children(func() {
 		// Previous period button (<)
 		prevBtn := ui.Box(c.Key("step-prev")).Padding(3, 7).Radius(5).
-			Cursor(ui.CursorPointer).Tooltip("上一周期 ([)")
+			Cursor(ui.CursorPointer)
+		attachKokuTooltip(c, prevBtn, "上一周期 ([)", pal)
 		prevBg := pal.CardHover.Alpha(0)
 		if prevBtn.Hovered() {
 			prevBg = pal.CardHover
@@ -528,38 +593,54 @@ func (d *Dashboard) renderDateStepper(c *ui.Context, pal Palette, now time.Time)
 			ui.Text(c, "‹").FontSize(13).FontWeight(600).TextColor(pal.TextSecondary).NoWrap()
 		})
 		if prevBtn.Clicked() {
+			d.calendarOpen = false
 			d.stepPeriod(-1)
 		}
 
-		// Center period label (clicking in Day view cycles Today -> Yesterday -> DayBefore -> Today when on Today, or jumps back to current period)
-		labelTip := "快捷键：[ 上一期 · ] 下一期 · T 回本期"
-		if d.rangeMode == model.RangeToday && atLatest {
-			labelTip = "点击快速查看昨日 · 快捷键 [ / ] / T"
-		} else if !atLatest {
-			labelTip = "点击一键回到本期 (T)"
+		// Center calendar trigger button
+		lblBtn := ui.Row(c.Key("step-label")).AlignItems(ui.Center).Gap(5).
+			Padding(3, 8).Radius(5).Cursor(ui.CursorPointer)
+		if !d.calendarOpen {
+			attachKokuTooltip(c, lblBtn, "点击打开日历选择日期 · 快捷键 [ / ] / T", pal)
 		}
-		lblBtn := ui.Box(c.Key("step-label")).Padding(3, 7).Radius(5).
-			Cursor(ui.CursorPointer).Tooltip(labelTip)
 		lblBg := pal.CardHover.Alpha(0)
-		if lblBtn.Hovered() {
+		if d.calendarOpen {
+			lblBg = pal.CardActive
+		} else if lblBtn.Hovered() {
 			lblBg = pal.CardHover
 		}
 		lblBtn = lblBtn.Background(lblBtn.AnimateColor("bg", lblBg, SpringSnappyColor))
+		iconCol := pal.TextSecondary
+		if d.calendarOpen || lblBtn.Hovered() {
+			iconCol = pal.TextPrimary
+		}
 		lblBtn.Children(func() {
+			iconBox := ui.Box(c).Size(12, 12)
+			iconBox.Draw(func(p *ui.Painter, r ui.Rect) {
+				drawCalendarIcon(p, r, iconCol)
+			})
 			ui.Text(c, periodLabel).FontSize(11.5).FontWeight(500).
 				FontFeatures("tnum").TextColor(pal.TextPrimary).NoWrap()
+			caret := "▾"
+			if d.calendarOpen {
+				caret = "▴"
+			}
+			ui.Text(c, caret).FontSize(9.5).TextColor(pal.TextTertiary).NoWrap()
 		})
 		if lblBtn.Clicked() {
-			if d.rangeMode == model.RangeToday && atLatest {
-				d.setPeriodOffset(-1)
-			} else if !atLatest {
-				d.setPeriodOffset(0)
+			if d.calendarOpen {
+				d.calendarOpen = false
+			} else {
+				d.openCalendar(now)
 			}
 		}
 
 		// Next period button (>)
 		nextBtn := ui.Box(c.Key("step-next")).Padding(3, 7).Radius(5).
-			Disabled(atLatest).Tooltip("下一周期 (])")
+			Disabled(atLatest)
+		if !atLatest {
+			attachKokuTooltip(c, nextBtn, "下一周期 (])", pal)
+		}
 		nextBg := pal.CardHover.Alpha(0)
 		if !atLatest {
 			nextBtn = nextBtn.Cursor(ui.CursorPointer)
@@ -576,41 +657,33 @@ func (d *Dashboard) renderDateStepper(c *ui.Context, pal Palette, now time.Time)
 			ui.Text(c, "›").FontSize(13).FontWeight(600).TextColor(nextCol).NoWrap()
 		})
 		if !atLatest && nextBtn.Clicked() {
+			d.calendarOpen = false
 			d.stepPeriod(1)
 		}
 	})
 
-	// Quick-jump preset pill(s): restrained single-click shortcuts
-	switch d.rangeMode {
-	case model.RangeToday:
-		if d.periodOffset == 0 {
-			if d.renderMiniPillButton(c, "jump-yday", "昨日", "快速查看昨天", pal) {
-				d.setPeriodOffset(-1)
-			}
-		} else if d.periodOffset == -1 {
-			if d.renderMiniPillButton(c, "jump-daybefore", "前日", "快速查看前天", pal) {
-				d.setPeriodOffset(-2)
-			}
-			if d.renderMiniPillButton(c, "jump-today", "今天", "回到今天 (T)", pal) {
-				d.setPeriodOffset(0)
-			}
-		} else {
-			if d.renderMiniPillButton(c, "jump-today", "回到今天", "一键回到今天 (T)", pal) {
-				d.setPeriodOffset(0)
-			}
+	// Floating Apple-native Calendar Popover anchored below stepper
+	d.renderCalendarPopover(c, stepper, pal, now)
+
+	// Keep top bar ultra-clean: only show a single minimal return button when viewing past periods
+	if d.periodOffset < 0 {
+		label := "本期"
+		tip := "一键回到当前周期 (T)"
+		if d.rangeMode == model.RangeToday {
+			label = "今天"
+			tip = "一键回到今天 (T)"
 		}
-	case model.RangeWeek, model.RangeMonth:
-		if d.periodOffset < 0 {
-			if d.renderMiniPillButton(c, "jump-current", "本期", "一键回到当前周期 (T)", pal) {
-				d.setPeriodOffset(0)
-			}
+		if d.renderMiniPillButton(c, "jump-current", label, tip, pal) {
+			d.calendarOpen = false
+			d.setPeriodOffset(0)
 		}
 	}
 }
 
 func (d *Dashboard) renderMiniPillButton(c *ui.Context, key, label, tooltip string, pal Palette) bool {
 	el := ui.Box(c.Key(key)).Padding(4.5, 8).Radius(6).
-		Cursor(ui.CursorPointer).Tooltip(tooltip)
+		Cursor(ui.CursorPointer)
+	attachKokuTooltip(c, el, tooltip, pal)
 	bgTarget := pal.PillBg
 	bdTarget := pal.PillBorder
 	txtTarget := pal.TextSecondary
@@ -631,7 +704,10 @@ func (d *Dashboard) renderMiniPillButton(c *ui.Context, key, label, tooltip stri
 
 func (d *Dashboard) renderSubtleButton(c *ui.Context, key, label, tooltip string, disabled bool, pal Palette) bool {
 	el := ui.Box(c.Key(key)).Padding(4.5, 9).Radius(7).
-		Tooltip(tooltip).Disabled(disabled)
+		Disabled(disabled)
+	if !disabled {
+		attachKokuTooltip(c, el, tooltip, pal)
+	}
 	bgTarget := pal.Card
 	bdTarget := pal.Border
 	if !disabled {
@@ -721,8 +797,9 @@ func (d *Dashboard) renderFilterBar(c *ui.Context, pal Palette) {
 			if d.modelFilter != "" {
 				chip := ui.Row(c.Key("clear-model")).AlignItems(ui.Center).Gap(5).
 					Padding(4, 9, 4, 9).Radius(999).
-					Clip().Cursor(ui.CursorPointer).Tooltip("点击清除模型筛选").
+					Clip().Cursor(ui.CursorPointer).
 					Transition(gentleChipRevealTransition())
+				attachKokuTooltip(c, chip, "点击清除模型筛选", pal)
 				bgTarget := pal.CardActive
 				bdTarget := pal.ActiveBorder
 				closeTarget := pal.TextSecondary
@@ -754,8 +831,9 @@ func (d *Dashboard) renderFilterBar(c *ui.Context, pal Palette) {
 			if d.projectFilter != "" {
 				chip := ui.Row(c.Key("clear-proj")).AlignItems(ui.Center).Gap(5).
 					Padding(4, 9, 4, 10).Radius(999).
-					Clip().Cursor(ui.CursorPointer).Tooltip("点击清除项目筛选").
+					Clip().Cursor(ui.CursorPointer).
 					Transition(gentleChipRevealTransition())
+				attachKokuTooltip(c, chip, "点击清除项目筛选", pal)
 				bgTarget := pal.CardActive
 				bdTarget := pal.ActiveBorder
 				closeTarget := pal.TextSecondary
@@ -808,9 +886,9 @@ func (d *Dashboard) renderKPIRow(c *ui.Context, pal Palette) {
 				ui.Text(c, "总 Token 消耗").FontSize(12).TextColor(pal.TextSecondary).NoWrap()
 				if comp.HasPrev && comp.PrevTokens > 0 {
 					deltaStr := fmt.Sprintf("%s %s", comp.Label, FormatDeltaPercent(comp.TokenDeltaPct))
-					ui.Text(c, deltaStr).FontSize(10.5).FontFeatures("tnum").
-						TextColor(pal.TextTertiary).NoWrap().
-						Tooltip(fmt.Sprintf("%s消耗 %s tokens", comp.Label, FormatTokens(comp.PrevTokens)))
+					deltaEl := ui.Text(c, deltaStr).FontSize(10.5).FontFeatures("tnum").
+						TextColor(pal.TextTertiary).NoWrap()
+					attachKokuTooltip(c, deltaEl, fmt.Sprintf("%s消耗 %s tokens", comp.Label, FormatTokens(comp.PrevTokens)), pal)
 				}
 			})
 			ui.Text(c, FormatTokens(sum.TotalTokens)).FontSize(26).FontWeight(700).
@@ -827,8 +905,9 @@ func (d *Dashboard) renderKPIRow(c *ui.Context, pal Palette) {
 				FormatTokens(sum.CacheReadTokens),
 				FormatTokens(sum.CacheWriteTokens),
 			)
-			ui.Text(c, breakdown).FontSize(10.5).FontFeatures("tnum").
-				TextColor(pal.TextSecondary).NoWrap().Ellipsis("…").Tooltip(fullTip)
+			bdEl := ui.Text(c, breakdown).FontSize(10.5).FontFeatures("tnum").
+				TextColor(pal.TextSecondary).NoWrap().Ellipsis("…")
+			attachKokuTooltip(c, bdEl, fullTip, pal)
 		})
 
 		// Card 2: Equivalent API Cost + restrained period-over-period delta
@@ -838,9 +917,9 @@ func (d *Dashboard) renderKPIRow(c *ui.Context, pal Palette) {
 				ui.Text(c, "等价 API 账单").FontSize(12).TextColor(pal.TextSecondary).NoWrap()
 				if comp.HasPrev && comp.PrevCostUSD > 0.005 {
 					deltaStr := fmt.Sprintf("%s %s", comp.Label, FormatDeltaPercent(comp.CostDeltaPct))
-					ui.Text(c, deltaStr).FontSize(10.5).FontFeatures("tnum").
-						TextColor(pal.TextTertiary).NoWrap().
-						Tooltip(fmt.Sprintf("%s等价账单 %s", comp.Label, FormatUSD(comp.PrevCostUSD)))
+					costDeltaEl := ui.Text(c, deltaStr).FontSize(10.5).FontFeatures("tnum").
+						TextColor(pal.TextTertiary).NoWrap()
+					attachKokuTooltip(c, costDeltaEl, fmt.Sprintf("%s等价账单 %s", comp.Label, FormatUSD(comp.PrevCostUSD)), pal)
 				} else {
 					ui.Text(c, "参考估算").FontSize(10.5).TextColor(pal.TextTertiary).NoWrap()
 				}
@@ -902,7 +981,7 @@ func (d *Dashboard) activeWindowDays() int {
 }
 
 func (d *Dashboard) renderBottomGrid(c *ui.Context, pal Palette) {
-	ui.Row(c).FillWidth().Grow(1).MinHeight(160).Gap(10).Children(func() {
+	ui.Row(c).FillWidth().Height(238).Gap(10).Children(func() {
 		d.renderModelsCard(c, pal)
 		d.renderProjectsCard(c, pal)
 	})
@@ -1052,8 +1131,8 @@ func (d *Dashboard) renderModelsCard(c *ui.Context, pal Palette) {
 							ui.Row(c).Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).Gap(6).Children(func() {
 								ui.Box(c).Size(7, 7).Radius(3.5).Background(modelCol)
 								nameEl := ui.Text(c, m.Model).FontSize(12).FontWeight(500).
-									TextColor(pal.TextPrimary).NoWrap().Ellipsis("…").
-									Tooltip(fmt.Sprintf("%s · %s", m.Provider.DisplayName(), m.Model))
+									TextColor(pal.TextPrimary).NoWrap().Ellipsis("…")
+								attachKokuTooltip(c, nameEl, fmt.Sprintf("%s · %s", m.Provider.DisplayName(), m.Model), pal)
 								if filtered {
 									nameEl.FontWeight(600)
 								}
@@ -1235,7 +1314,8 @@ func (d *Dashboard) renderProjectsCard(c *ui.Context, pal Palette) {
 					row.Children(func() {
 						ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Gap(8).Children(func() {
 							nameEl := ui.Text(c, p.ProjectName).Grow(1).Shrink(1).MinWidth(0).
-								FontSize(12).FontWeight(500).TextColor(pal.TextPrimary).NoWrap().Ellipsis("…").Tooltip(tipText)
+								FontSize(12).FontWeight(500).TextColor(pal.TextPrimary).NoWrap().Ellipsis("…")
+							attachKokuTooltip(c, nameEl, tipText, pal)
 							if selected {
 								nameEl.FontWeight(600)
 							}
