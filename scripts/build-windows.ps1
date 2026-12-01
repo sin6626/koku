@@ -1,5 +1,5 @@
 param(
-    [string]$Version = "0.3.0",
+    [string]$Version = "0.3.1",
     [ValidateSet("amd64", "arm64")]
     [string]$Arch = "amd64",
     [string]$OutDir = "",

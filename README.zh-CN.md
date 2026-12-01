@@ -42,7 +42,7 @@
 
 - **零后台常驻**：无后台守护进程、无开机自启、无菜单栏或系统托盘驻留。想看的时候打开瞄一眼，关闭窗口即彻底退出并释放全部内存（`0` 残留进程，静止 `0.0%` CPU）。
 - **100% 本地与隐私优先**：全程不联网、不抓包、不碰登录凭证，仅以只读方式扫描官方 CLI/IDE 落盘在本机硬盘的会话日志，绝不重复计算上层编排壳（如 Orca / T3 / Paseo）。
-- **极速且不漏账的增量 SQLite 缓存**：按源文件记录唯一标识（POSIX `inode` / Windows `FileIndex`）、`size`、`mtime`、`parsed_offset` 与 `state_json`，追加写入直接 `seek` 增量读取并保护末尾半行，按唯一事件键 `UPSERT` 跨文件去重，600+ 未变更文件二次刷新仅需约 10ms。
+- **极速且持久可靠的本地 SQLite 账本**：按源文件记录唯一标识（POSIX `inode` / Windows `FileIndex`）、`size`、`mtime`、`parsed_offset` 与 `state_json`，追加写入直接 `seek` 增量读取并保护末尾半行，按唯一事件键 `UPSERT` 跨文件去重，600+ 未变更文件二次刷新仅需约 10ms。即使后续清理删除了老会话 `.jsonl` 源文件，已入库的历史 Token 统计在增量刷新、全量重扫与 Schema 升级中均会永久保留。
 - **macOS 与 Windows 原生 GPU 界面**：基于 **[@egoist](https://github.com/egoist)** 开发的纯 Go 跨端框架 **[MyGo](https://github.com/egoist/mygo)**（`CGO_ENABLED=0`，无 Electron、无 WebView、无需 Xcode / C 工具链）构建。默认跟随系统外观，内置「自动 / 浅色 / 深色」三态切换与三套克制的物理弹簧动效（`Snappy`、`Smooth`、`Gentle`）。
 - **完整的日常统计与下钻体验**：
   - **弹出式月历与图表下钻**：支持 `日 / 周 / 月 / 全部` 四档粒度、`< >` 自由翻期、原生弹出月历（带活跃日微点与「今天 / 昨天 / 前天」快捷项），且支持点击周/月/全部柱体直接下钻到单日按小时明细。
@@ -56,7 +56,7 @@
 
 1. **只读三家本地落盘日志**：Claude Code、Codex 与 Antigravity 为了支持会话历史与 `--resume`，会在用户家目录（`os.UserHomeDir()`）下保存每轮模型调用的 `usage` 计数。Koku 直接以只读模式读取这些默认目录（支持 `CLAUDE_CONFIG_DIR` 与 `CODEX_HOME` 环境变量覆盖）。
 2. **清洗与去重**：针对三家不同格式做精确归一化——合并 Claude 流式与分叉重复记录、对 Codex `total_token_usage` 取正向差值并从原始 `input_tokens` 扣除已包含的 `cached_input_tokens`、对缺失 `transcript.jsonl` 的 Antigravity `.db` 使用纯 Go Protobuf 只读快照补解。
-3. **增量缓存与等价折算**：归一化事件写入平台标准缓存目录中的 SQLite 数据库（纯 Go `modernc.org/sqlite`），自动将 macOS 与 Windows 的 Git worktree 及 Orca bot 目录归并为清晰的项目名，并按内置官方公开单价折算等价 API 账单（USD）与缓存节省金额。
+3. **持久化账本与等价折算**：归一化事件写入持久化应用数据目录中的 SQLite 账本（纯 Go `modernc.org/sqlite`，旧版本存放在缓存目录的数据库会在首次启动时自动无损迁移，且不删除旧文件），自动将 macOS 与 Windows 的 Git worktree 及 Orca bot 目录归并为清晰的项目名，并按内置官方公开单价折算等价 API 账单（USD）与缓存节省金额。清理磁盘上的历史 `.jsonl` 日志后，Koku 仍会永久保留已统计的历史记录。
 4. **原生 GPU 渲染**：通过 **[MyGo](https://github.com/egoist/mygo)** 在 macOS（Metal）与 Windows（Direct3D）原生绘制界面，注册 `OnWindowAllClosed` 实现关窗即彻底退出。
 
 ---
@@ -70,13 +70,13 @@
 | **Antigravity** | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl` + 兜底 `conversations/*.db`（CLI & IDE） | 纯 Go Protobuf 解码缺失 `transcript.jsonl` 的 `.db` 会话；活跃 WAL 库通过只读快照读取，不锁主程序 |
 
 - Git worktree（如 `~/orca/workspaces/<repo>/<branch>`、`<repo>/.claude/worktrees/<wt>` 及 Windows 路径 `C:\Users\<user>\orca\workspaces\<repo>\<branch>`）会自动归并回主仓库名称。
-- 本地 SQLite 缓存路径：
-  - **macOS**：`~/Library/Caches/com.sin6626.koku/koku.sqlite`
-  - **Windows**：`%LocalAppData%\Koku\koku.sqlite`
+- 本地持久化 SQLite 账本路径（首次启动时自动从旧版 `Caches` / `%LocalAppData%` 路径无损迁移，且保留原文件）：
+  - **macOS**：`~/Library/Application Support/com.sin6626.koku/koku.sqlite`
+  - **Windows**：`%AppData%\Koku\koku.sqlite`
 - 外观主题偏好路径：
   - **macOS**：`~/Library/Application Support/com.sin6626.koku/preferences.json`
   - **Windows**：`%AppData%\Koku\preferences.json`
-- 如需自定义单价，可在 `~/.config/koku/pricing.json` 中放置覆盖配置。
+- 如需自定义单价，可在 `~/.config/koku/pricing.json` 中放置覆盖配置（执行全量重扫时会同步按最新单价重算现存与已保留历史事件的折算金额）。
 
 ---
 
@@ -135,7 +135,7 @@ go test -count=1 ./...
 | `T` | `T` | 快速回到今天 / 当前周期 |
 | `⌘C` | `Ctrl+C` | 复制当前视图的 Markdown 摘要到剪贴板 |
 | `⌘R` | `Ctrl+R` | 增量刷新 |
-| `⇧⌘R` | `Ctrl+Shift+R` | 强制全量重扫（重建本地缓存） |
+| `⇧⌘R` | `Ctrl+Shift+R` | 强制全量重扫（重扫磁盘现存日志，保留已删源文件历史记录） |
 | `Esc` | `Esc` | 关闭弹出月历 |
 | `⌘W` / `⌘Q` | `Ctrl+W` / `Alt+F4` | 关闭窗口并彻底退出进程 |
 

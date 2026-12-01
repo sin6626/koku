@@ -42,7 +42,7 @@
 
 - **Zero background residency**: No daemon, no LoginItem, no startup task, and no menu bar / tray process. Open Koku when you want to check usage; close the window and it exits completely (`0` residual processes, `0.0%` idle CPU).
 - **100% local & privacy-first**: Zero network requests, zero traffic interception, and zero credential access. Koku only performs read-only scans on local session logs written by your official CLI/IDE tools.
-- **Fast & lossless incremental SQLite cache**: Tracks per-file unique ID (POSIX `inode` / Windows `FileIndex`), `size`, `mtime`, `parsed_offset`, and `state_json`; seeks directly on append without breaking trailing partial lines; deduplicates across forked/archived logs via `event_key` `UPSERT`; rescans 600+ unchanged files in ~10ms.
+- **Fast & durable local SQLite ledger**: Tracks per-file unique ID (POSIX `inode` / Windows `FileIndex`), `size`, `mtime`, `parsed_offset`, and `state_json`; seeks directly on append without breaking trailing partial lines; deduplicates across forked/archived logs via `event_key` `UPSERT`; rescans 600+ unchanged files in ~10ms. Historical events from deleted source logs are preserved permanently across incremental refreshes, forced full rescans, and forward schema upgrades.
 - **Native GPU UI on macOS & Windows**: Written in pure Go (`CGO_ENABLED=0`) on top of **[MyGo](https://github.com/egoist/mygo)** by [@egoist](https://github.com/egoist)—no Electron, no WebView, no Xcode, and no C toolchain required. Follows system appearance by default with an in-app Auto / Light / Dark switcher and three restrained physics-based spring presets (`Snappy`, `Smooth`, `Gentle`).
 - **Complete daily inspection workflow**:
   - **Calendar popover & chart drill-down**: Day / Week / Month / All granularities, `< >` period stepping, native month calendar popover with active-day indicators and quick presets (Today / Yesterday / 2 Days Ago), plus click-to-drill-down from multi-day bars straight into hourly detail.
@@ -56,7 +56,7 @@
 
 1. **Read official local logs**: Claude Code, Codex, and Antigravity persist per-turn model `usage` counters locally to support session history and `--resume`. Koku reads those default directories under `os.UserHomeDir()` (honoring `CLAUDE_CONFIG_DIR` and `CODEX_HOME` when set) in read-only mode.
 2. **Clean & deduplicate**: Normalizes provider-specific quirks—collapsing Claude streaming/forked duplicates, computing positive deltas and subtracting `cached_input_tokens` from raw Codex `input_tokens`, and decoding Antigravity `.db` protobuf `gen_metadata` via read-only snapshots whenever `transcript.jsonl` is absent.
-3. **Incremental cache & pricing**: Stores normalized events in the platform cache directory using pure-Go `modernc.org/sqlite`, maps Git worktrees and Orca bot workspaces (both POSIX and Windows paths) to clean project names, and estimates equivalent API cost (USD) and cache savings from built-in official rates.
+3. **Persistent ledger & pricing**: Stores normalized events in the persistent application data directory using pure-Go `modernc.org/sqlite` (automatically migrating any pre-v5 cache database without deleting the old file), maps Git worktrees and Orca bot workspaces (both POSIX and Windows paths) to clean project names, and estimates equivalent API cost (USD) and cache savings from built-in official rates. Deleting old session `.jsonl` files to free disk space never erases recorded history—even after a forced full rescan or schema upgrade.
 4. **Native GPU rendering**: Renders natively on macOS (Metal) and Windows (Direct3D) via [MyGo](https://github.com/egoist/mygo) and exits cleanly on `OnWindowAllClosed`.
 
 ---
@@ -70,13 +70,13 @@
 | **Antigravity** | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl` + fallback `conversations/*.db` (CLI & IDE) | Pure-Go protobuf decoding for `.db` sessions lacking `transcript.jsonl`; strict read-only snapshot for active WAL |
 
 - Git worktrees (`~/orca/workspaces/<repo>/<branch>`, `<repo>/.claude/worktrees/<wt>`, Windows `C:\Users\<user>\orca\workspaces\<repo>\<branch>`) automatically collapse to their main repository name.
-- Local SQLite cache:
-  - **macOS**: `~/Library/Caches/com.sin6626.koku/koku.sqlite`
-  - **Windows**: `%LocalAppData%\Koku\koku.sqlite`
+- Persistent local SQLite ledger (automatically migrated on first launch from legacy `Caches` / `%LocalAppData%` paths):
+  - **macOS**: `~/Library/Application Support/com.sin6626.koku/koku.sqlite`
+  - **Windows**: `%AppData%\Koku\koku.sqlite`
 - Theme preference:
   - **macOS**: `~/Library/Application Support/com.sin6626.koku/preferences.json`
   - **Windows**: `%AppData%\Koku\preferences.json`
-- Optional custom pricing overrides: `~/.config/koku/pricing.json`.
+- Optional custom pricing overrides: `~/.config/koku/pricing.json` (a forced full rescan recalculates cost for both on-disk logs and preserved historical records).
 
 ---
 
@@ -135,7 +135,7 @@ One-off appearance override without modifying saved preferences:
 | `T` | `T` | Jump back to today / current period |
 | `⌘C` | `Ctrl+C` | Copy current view Markdown summary to clipboard |
 | `⌘R` | `Ctrl+R` | Incremental refresh |
-| `⇧⌘R` | `Ctrl+Shift+R` | Force full rescan (rebuild local cache) |
+| `⇧⌘R` | `Ctrl+Shift+R` | Force full rescan (re-parse on-disk logs, preserve deleted-source history) |
 | `Esc` | `Esc` | Close calendar popover |
 | `⌘W` / `⌘Q` | `Ctrl+W` / `Alt+F4` | Close window and quit completely |
 

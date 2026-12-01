@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="Koku"
-VERSION="${VERSION:-0.3.0}"
+VERSION="${VERSION:-0.3.1}"
 ARCH="${GOARCH:-amd64}"
 OUT_DIR="${OUT_DIR:-$ROOT_DIR/dist}"
 EXE_PATH="$OUT_DIR/${APP_NAME}.exe"

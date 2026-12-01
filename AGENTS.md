@@ -9,11 +9,11 @@
    - **Claude Code**：`~/.claude/projects/**/*.jsonl`（覆盖主会话与独立 `subagents/*.jsonl`，通过全局 `claude:<session_id>:<message.id>` 去重）
    - **Codex**：`~/.codex/sessions/**/*.jsonl` 与 `~/.codex/archived_sessions/**/*.jsonl`
    - **Antigravity**：`~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`（并对缺失 transcript 的 CLI/IDE `conversations/*.db` 做纯 Go protobuf 只读补解）
-3. **增量缓存铁律（又快又不漏）**：
-   - 本地缓存使用 SQLite，按文件路径记录 `inode + size + mtime + parsed_offset`。
+3. **增量扫描与历史持久化铁律（又快又不漏、永不抹除历史）**：
+   - 本地账本使用 SQLite，按文件路径记录 `inode/FileIndex + size + mtime + parsed_offset`。
    - 仅追加写入时 `seek` 到 `parsed_offset` 增量读取；文件缩小、替换或 inode 变化时整文件重扫。
-   - 按 `source + session_id + event_key` 做 `UPSERT` 去重，确保文件归档移动不重算、不漏算。
-   - 保留手动「强制全量重扫」入口，且 parser schema 升级时自动重建缓存。
+   - 按 `event_key` 做 `UPSERT` 去重，确保文件归档移动不重算、不漏算。
+   - 保留手动「强制全量重扫」入口：**严禁执行全局 `DELETE FROM usage_events` 或 `DROP TABLE usage_events`**！全量重扫仅清空 `file_state` 并按现存文件路径先批量删除再统一 `UPSERT`（防止跨文件共享 `event_key` 被误删），同时对已删源文件的历史事件永久保留并按最新单价重算 `cost_usd`；Schema 升级一律采用非破坏性向前迁移（`migrateSchema` 幂等补列 + 仅重置 `file_state`）。
 4. **技术栈**：纯 Go（`CGO_ENABLED=0`，Go 1.27+）+ **MyGo (`github.com/egoist/mygo`) 原生 GPU 自绘 UI (`package ui` / `ui/chart`)**。
 5. **视觉底色**：苹果原生克制工具风，**同时支持浅色与深色 UI**（默认跟随 macOS 系统主题自动切换，且应用内提供「跟随系统 / 浅色 / 深色」手动切换并持久化），简洁易用第一，拒绝浮夸光效、霓虹或花哨动效。
 6. **分支与提交规范**：
@@ -32,8 +32,8 @@
   - macOS 本地零 Xcode 打包：`bash ./scripts/build-macos.sh`（或 `make app` / `make zip`），输出 `dist/Koku.app`（`CGO_ENABLED=0`，`assets/icon/koku.icns` + ad-hoc `codesign`，`dist/` 已被 `.gitignore` 忽略）。
   - Windows 零 CGO 打包：`scripts/build-windows.sh` / `scripts/build-windows.ps1`（或 `make win` / `make zip-windows`），通过纯 Go `scripts/gen_winres.go` 将 `assets/icon/koku.ico` + PerMonitorV2 DPI 清单 + 版本信息写入临时 `.syso` 并以 `-ldflags "-s -w -H=windowsgui"` 编译无黑框控制台的 `dist/Koku.exe`。
   - GitHub Actions：`.github/workflows/ci.yml`（`macos-latest` + `windows-latest` 双平台矩阵自动 vet/test/build）与 `.github/workflows/release.yml`（`v*` tag / 手动触发自动构建 macOS `arm64`/`amd64` `.zip` + `.dmg` 与 Windows `amd64`/`arm64` `.zip`，统一生成 `SHA256SUMS.txt` 发布 Release）。
-- **跨平台缓存与偏好路径**：
-  - SQLite 缓存：macOS 保持 `~/Library/Caches/com.sin6626.koku/koku.sqlite` 不变；Windows 使用 `os.UserCacheDir()`（`%LocalAppData%\Koku\koku.sqlite`）。
+- **跨平台持久化账本与偏好路径**：
+  - SQLite 持久化账本（`SchemaVersion = "5"`，非破坏性向前迁移）：macOS 存放在 `~/Library/Application Support/com.sin6626.koku/koku.sqlite`；Windows / 其他 OS 使用 `os.UserConfigDir()`（Windows 为 `%AppData%\Koku\koku.sqlite`）。首次启动若新路径不存在且旧缓存路径（macOS `~/Library/Caches/com.sin6626.koku/koku.sqlite` / Windows `%LocalAppData%\Koku\koku.sqlite`）存在，优先通过 `VACUUM INTO`（失败则安全拷贝主库及 `-wal`/`-shm`）自动无损迁移，且绝不删除旧路径文件。
   - 用户偏好持久化（`internal/config`，默认 `theme_mode: "system"`）：macOS 保持 `~/Library/Application Support/com.sin6626.koku/preferences.json` 不变；Windows 使用 `os.UserConfigDir()`（`%AppData%\Koku\preferences.json`）。
   - 文件唯一标识（`internal/store`）：非 Windows 使用 `fileid_unix.go`（`syscall.Stat_t.Ino`），Windows 使用纯标准库 `fileid_windows.go`（`CreateFile` + `GetFileInformationByHandle` 的 `FileIndexHigh/Low`，零 CGO）。
   - 日志源环境变量覆盖：`DefaultSourcePaths()` 支持 `CLAUDE_CONFIG_DIR` 与 `CODEX_HOME`。
@@ -44,7 +44,7 @@
   - `UsageEvent` 统一口径：`InputTokens` 为**非缓存输入**，`TotalTokens = Input + Output + CacheRead + CacheWrite`（`ReasoningTokens` 属于 `OutputTokens` 子项，不重复叠加）。
   - **Codex** 原始 `input_tokens` 包含 `cached_input_tokens`，解析器自动扣除 `cached_input_tokens` 避免双计。
   - **Antigravity** 除 `transcript.jsonl` 外，已支持纯 Go protobuf wire 解码只读补解缺失 transcript 的 `~/.gemini/antigravity-cli/conversations/*.db` 与 `~/.gemini/antigravity/conversations/*.db`（静态库使用 `immutable=1`，含活跃 `-wal` 时拷贝只读快照，绝不触碰目标文件）。
-  - **项目归属归并（SchemaVersion = 4）**：除 Git worktree / `Documents/Project/<Org>/<repo>` 归并外，自动识别 `~/.orca/bots/<slug>` 并读取 `bot.json` 展示为 `Orca · <name>`（回退 `Orca · <slug>`），避免真实 bot 工作区落入 `其他 / 个人空间`。
+  - **项目归属归并与持久化账本（SchemaVersion = 5）**：除 Git worktree / `Documents/Project/<Org>/<repo>` 归并外，自动识别 `~/.orca/bots/<slug>` 并读取 `bot.json` 展示为 `Orca · <name>`（回退 `Orca · <slug>`），避免真实 bot 工作区落入 `其他 / 个人空间`；v5 起彻底废除破坏性 `DROP TABLE usage_events`，保证老会话 `.jsonl` 被用户删除后历史 Token 统计永久留存。
   - **视觉色系与交互约定（v0.3）**：模型拆解与 Tooltip 使用同族确定性明度色阶（`Palette.ModelColor`），项目排行使用独立中性石墨/石板灰阶梯（`Palette.ProjectRankColor`），两者严格区隔；支持四维联动筛选（时间 × 源头 × 模型 × 项目）、顶栏弹出式月历选择器（`internal/ui/calendar.go`，含活跃日微点与快捷今天/昨天/前天）、GitHub 绿墙样式每日 Token 热力图（`internal/ui/heatmap.go`，半年/全年切换、分位数 5 档绿阶、筛选联动、Hover 明细与点击跳日视图）、柱体点击下钻、环比变化、`Token / 金额` 排序切换与 `⌘C` 视图摘要复制。
   - **真机验证边界**：用户活跃在电脑前时，严禁通过 `cua-driver` 或拉起桌面 GUI 窗口抢占屏幕/键鼠，仅执行无头 `go vet / test / build` 与打包，由用户亲自验证。
   - **校验命令**：`CGO_ENABLED=0 go vet ./...`、`CGO_ENABLED=0 go test ./...`、`go test -race ./...`、`CGO_ENABLED=0 go build ./...`、`CGO_ENABLED=0 go run ./cmd/koku-check`。

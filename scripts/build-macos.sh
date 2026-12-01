@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 APP_NAME="Koku"
 BUNDLE_ID="com.sin6626.koku"
-VERSION="${VERSION:-0.3.0}"
+VERSION="${VERSION:-0.3.1}"
 ARCH="${GOARCH:-$(uname -m)}"
 if [[ "$ARCH" == "x86_64" ]]; then
   ARCH="amd64"
