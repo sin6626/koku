@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/sin6626/koku/internal/model"
@@ -549,12 +548,8 @@ func statFile(path string) (fileStatInfo, bool) {
 	if err != nil || info.IsDir() {
 		return fileStatInfo{}, false
 	}
-	var inode int64
-	if st, ok := info.Sys().(*syscall.Stat_t); ok && st != nil {
-		inode = int64(st.Ino)
-	}
 	return fileStatInfo{
-		Inode:   inode,
+		Inode:   fileUniqueID(path, info),
 		Size:    info.Size(),
 		MtimeNS: info.ModTime().UnixNano(),
 	}, true

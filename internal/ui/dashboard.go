@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
@@ -389,17 +390,50 @@ func applyMyGoThemeSource(mode config.ThemeMode) {
 	}
 }
 
+func (d *Dashboard) closeWindow() {
+	if d.win != nil {
+		d.win.Close()
+	}
+}
+
+func shortcutLabel(goos, key string, shift bool) string {
+	if goos == "darwin" {
+		if shift {
+			return "⇧⌘" + key
+		}
+		return "⌘" + key
+	}
+	if shift {
+		return "Ctrl+Shift+" + key
+	}
+	return "Ctrl+" + key
+}
+
+func systemAppearanceTooltip(goos string) string {
+	switch goos {
+	case "darwin":
+		return "跟随 macOS 系统外观"
+	case "windows":
+		return "跟随 Windows 系统外观"
+	default:
+		return "跟随系统外观"
+	}
+}
+
 // View builds the complete native UI frame on the main thread.
 func (d *Dashboard) View(c *ui.Context) {
 	// Keyboard shortcuts:
-	// Cmd+R refresh, Cmd+Shift+R full rescan, Cmd+C copy summary,
+	// Cmd/Ctrl+R refresh, Cmd/Ctrl+Shift+R full rescan, Cmd/Ctrl+C copy summary,
+	// Cmd/Ctrl+W (and Alt+F4 on Windows/Linux) close window and quit,
 	// [ / ] step period backward/forward, T jump to today/current period.
-	if c.Shortcut(ui.Super|ui.Shift, ui.KeyR) {
+	if c.Shortcut(ui.Cmd|ui.Shift, ui.KeyR) {
 		d.TriggerScan(true)
-	} else if c.Shortcut(ui.Super, ui.KeyR) {
+	} else if c.Shortcut(ui.Cmd, ui.KeyR) {
 		d.TriggerScan(false)
-	} else if c.Shortcut(ui.Super, ui.KeyC) {
+	} else if c.Shortcut(ui.Cmd, ui.KeyC) {
 		d.copyCurrentSummary()
+	} else if c.Shortcut(ui.Cmd, ui.KeyW) || (runtime.GOOS != "darwin" && c.Shortcut(ui.Alt, ui.KeyF4)) {
+		d.closeWindow()
 	} else if c.Shortcut(0, ui.KeyBracketLeft) {
 		d.stepPeriod(-1)
 	} else if c.Shortcut(0, ui.KeyBracketRight) {
@@ -513,13 +547,13 @@ func (d *Dashboard) renderTopBar(c *ui.Context, pal Palette) {
 				ui.Text(c, statusText).FontSize(11).FontFeatures("tnum").TextColor(pal.TextSecondary).NoWrap()
 			})
 
-			if d.renderSubtleButton(c, "btn-copy", "复制", "复制当前视图摘要到剪贴板 (⌘C)", false, pal) {
+			if d.renderSubtleButton(c, "btn-copy", "复制", fmt.Sprintf("复制当前视图摘要到剪贴板 (%s)", shortcutLabel(runtime.GOOS, "C", false)), false, pal) {
 				d.copyCurrentSummary()
 			}
-			if d.renderSubtleButton(c, "btn-refresh", "刷新", "增量同步 (⌘R)", d.scanning, pal) {
+			if d.renderSubtleButton(c, "btn-refresh", "刷新", fmt.Sprintf("增量同步 (%s)", shortcutLabel(runtime.GOOS, "R", false)), d.scanning, pal) {
 				d.TriggerScan(false)
 			}
-			if d.renderSubtleButton(c, "btn-rescan", "全量重扫", "清空缓存并从头全量扫描 (⇧⌘R)", d.scanning, pal) {
+			if d.renderSubtleButton(c, "btn-rescan", "全量重扫", fmt.Sprintf("清空缓存并从头全量扫描 (%s)", shortcutLabel(runtime.GOOS, "R", true)), d.scanning, pal) {
 				d.TriggerScan(true)
 			}
 
@@ -530,7 +564,7 @@ func (d *Dashboard) renderTopBar(c *ui.Context, pal Palette) {
 					label string
 					tip   string
 				}{
-					{config.ThemeSystem, "自动", "跟随 macOS 系统外观"},
+					{config.ThemeSystem, "自动", systemAppearanceTooltip(runtime.GOOS)},
 					{config.ThemeLight, "浅色", "固定浅色外观"},
 					{config.ThemeDark, "深色", "固定深色外观"},
 				}

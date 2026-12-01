@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -39,13 +40,29 @@ func DefaultPreferences() Preferences {
 	return Preferences{ThemeMode: ThemeSystem}
 }
 
-// DefaultPreferencesPath returns ~/Library/Application Support/com.sin6626.koku/preferences.json.
+// DefaultPreferencesPath returns the platform-appropriate preferences path:
+//   - macOS: ~/Library/Application Support/com.sin6626.koku/preferences.json (preserved for existing users)
+//   - Windows / other OS: <os.UserConfigDir()>/Koku/preferences.json (e.g. %AppData%\Koku\preferences.json)
 func DefaultPreferencesPath() string {
-	home, err := os.UserHomeDir()
-	if err != nil || home == "" {
+	home, _ := os.UserHomeDir()
+	cfgDir, _ := os.UserConfigDir()
+	return defaultPreferencesPathForOS(runtime.GOOS, home, cfgDir)
+}
+
+func defaultPreferencesPathForOS(goos, home, userConfigDir string) string {
+	if goos == "darwin" {
+		if home == "" {
+			return ""
+		}
+		return filepath.Join(home, "Library", "Application Support", "com.sin6626.koku", "preferences.json")
+	}
+	if userConfigDir != "" {
+		return filepath.Join(userConfigDir, "Koku", "preferences.json")
+	}
+	if home == "" {
 		return ""
 	}
-	return filepath.Join(home, "Library", "Application Support", "com.sin6626.koku", "preferences.json")
+	return filepath.Join(home, ".config", "koku", "preferences.json")
 }
 
 // Load reads preferences from path. Missing or corrupt files gracefully fall

@@ -166,10 +166,10 @@ func inferClaudeProjectDir(path string) string {
 	dir := filepath.Dir(path)
 	for i := 0; i < 4; i++ {
 		base := filepath.Base(dir)
-		if base == "" || base == "." || base == "/" {
+		if base == "" || base == "." || base == "/" || base == string(filepath.Separator) {
 			break
 		}
-		if strings.HasPrefix(base, "-") {
+		if strings.HasPrefix(base, "-") || model.IsWindowsEncodedClaudeDir(base) {
 			return base
 		}
 		parent := filepath.Dir(dir)

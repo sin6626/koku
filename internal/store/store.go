@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -31,14 +33,23 @@ type SourcePaths struct {
 	AntigravityIDEConvDir     string
 }
 
-// DefaultSourcePaths returns the standard macOS paths for Claude Code, Codex,
-// and Antigravity under the current user's home directory.
+// DefaultSourcePaths returns the standard local log paths for Claude Code,
+// Codex, and Antigravity under the current user's home directory, honoring
+// CLAUDE_CONFIG_DIR and CODEX_HOME environment overrides when set.
 func DefaultSourcePaths() SourcePaths {
 	home, _ := os.UserHomeDir()
+	claudeRoot := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR"))
+	if claudeRoot == "" {
+		claudeRoot = filepath.Join(home, ".claude")
+	}
+	codexRoot := strings.TrimSpace(os.Getenv("CODEX_HOME"))
+	if codexRoot == "" {
+		codexRoot = filepath.Join(home, ".codex")
+	}
 	return SourcePaths{
-		ClaudeProjectsDir:         filepath.Join(home, ".claude", "projects"),
-		CodexSessionsDir:          filepath.Join(home, ".codex", "sessions"),
-		CodexArchivedDir:          filepath.Join(home, ".codex", "archived_sessions"),
+		ClaudeProjectsDir:         filepath.Join(claudeRoot, "projects"),
+		CodexSessionsDir:          filepath.Join(codexRoot, "sessions"),
+		CodexArchivedDir:          filepath.Join(codexRoot, "archived_sessions"),
 		AntigravityBrainDir:       filepath.Join(home, ".gemini", "antigravity-cli", "brain"),
 		AntigravityCLISummariesDB: filepath.Join(home, ".gemini", "antigravity-cli", "conversation_summaries.db"),
 		AntigravityCLIConvDir:     filepath.Join(home, ".gemini", "antigravity-cli", "conversations"),
@@ -47,10 +58,23 @@ func DefaultSourcePaths() SourcePaths {
 	}
 }
 
-// DefaultDBPath returns ~/Library/Caches/com.sin6626.koku/koku.sqlite.
+// DefaultDBPath returns the platform-appropriate local SQLite cache path:
+//   - macOS: ~/Library/Caches/com.sin6626.koku/koku.sqlite (preserved for existing users)
+//   - Windows / other OS: <os.UserCacheDir()>/Koku/koku.sqlite (e.g. %LocalAppData%\Koku\koku.sqlite)
 func DefaultDBPath() string {
 	home, _ := os.UserHomeDir()
-	return filepath.Join(home, "Library", "Caches", "com.sin6626.koku", "koku.sqlite")
+	cacheDir, _ := os.UserCacheDir()
+	return defaultDBPathForOS(runtime.GOOS, home, cacheDir)
+}
+
+func defaultDBPathForOS(goos, home, userCacheDir string) string {
+	if goos == "darwin" {
+		return filepath.Join(home, "Library", "Caches", "com.sin6626.koku", "koku.sqlite")
+	}
+	if userCacheDir != "" {
+		return filepath.Join(userCacheDir, "Koku", "koku.sqlite")
+	}
+	return filepath.Join(home, ".cache", "koku", "koku.sqlite")
 }
 
 // Options configures a Store instance.

@@ -305,6 +305,42 @@ func TestSchemaVersionMismatchRebuilds(t *testing.T) {
 	}
 }
 
+func TestDefaultDBPathAndSourceEnvOverrides(t *testing.T) {
+	darwinDB := defaultDBPathForOS("darwin", "/Users/sin", "/Users/sin/Library/Caches")
+	wantDarwin := filepath.Join("/Users/sin", "Library", "Caches", "com.sin6626.koku", "koku.sqlite")
+	if darwinDB != wantDarwin {
+		t.Fatalf("darwin DB path = %q, want %q", darwinDB, wantDarwin)
+	}
+
+	winDB := defaultDBPathForOS("windows", `C:\Users\sin`, `C:\Users\sin\AppData\Local`)
+	wantWin := filepath.Join(`C:\Users\sin\AppData\Local`, "Koku", "koku.sqlite")
+	if winDB != wantWin {
+		t.Fatalf("windows DB path = %q, want %q", winDB, wantWin)
+	}
+
+	fallbackDB := defaultDBPathForOS("linux", "/home/sin", "")
+	wantFallback := filepath.Join("/home/sin", ".cache", "koku", "koku.sqlite")
+	if fallbackDB != wantFallback {
+		t.Fatalf("fallback DB path = %q, want %q", fallbackDB, wantFallback)
+	}
+
+	customClaude := filepath.Join(t.TempDir(), "my-claude")
+	customCodex := filepath.Join(t.TempDir(), "my-codex")
+	t.Setenv("CLAUDE_CONFIG_DIR", customClaude)
+	t.Setenv("CODEX_HOME", customCodex)
+
+	src := DefaultSourcePaths()
+	if src.ClaudeProjectsDir != filepath.Join(customClaude, "projects") {
+		t.Fatalf("ClaudeProjectsDir = %q, want %q", src.ClaudeProjectsDir, filepath.Join(customClaude, "projects"))
+	}
+	if src.CodexSessionsDir != filepath.Join(customCodex, "sessions") {
+		t.Fatalf("CodexSessionsDir = %q, want %q", src.CodexSessionsDir, filepath.Join(customCodex, "sessions"))
+	}
+	if src.CodexArchivedDir != filepath.Join(customCodex, "archived_sessions") {
+		t.Fatalf("CodexArchivedDir = %q, want %q", src.CodexArchivedDir, filepath.Join(customCodex, "archived_sessions"))
+	}
+}
+
 func mustWrite(t *testing.T, path, content string) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

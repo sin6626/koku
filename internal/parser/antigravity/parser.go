@@ -103,7 +103,7 @@ func ConversationIDFromTranscript(path string) string {
 	sysGenDir := filepath.Dir(logsDir)
 	convDir := filepath.Dir(sysGenDir)
 	id := filepath.Base(convDir)
-	if id == "." || id == "/" || id == "" {
+	if id == "." || id == "/" || id == string(filepath.Separator) || id == "" {
 		return strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
 	}
 	return id
@@ -204,13 +204,11 @@ func openReadOnlySQLite(path string) (*sql.DB, func(), error) {
 	hasLiveWAL := walErr == nil && !walInfo.IsDir() && walInfo.Size() > 0
 
 	if !hasLiveWAL {
-		u := url.URL{Scheme: "file", Path: path}
-		q := u.Query()
+		q := url.Values{}
 		q.Set("mode", "ro")
 		q.Set("immutable", "1")
 		q.Add("_pragma", "query_only(1)")
-		u.RawQuery = q.Encode()
-		db, err := sql.Open("sqlite", u.String())
+		db, err := sql.Open("sqlite", sqliteFileURI(path, q))
 		return db, noop, err
 	}
 
@@ -231,18 +229,31 @@ func openReadOnlySQLite(path string) (*sql.DB, func(), error) {
 		_ = os.Remove(dstDB + "-wal")
 	}
 
-	u := url.URL{Scheme: "file", Path: dstDB}
-	q := u.Query()
+	q := url.Values{}
 	q.Set("mode", "ro")
 	q.Add("_pragma", "query_only(1)")
 	q.Add("_pragma", "busy_timeout(2000)")
-	u.RawQuery = q.Encode()
-	db, err := sql.Open("sqlite", u.String())
+	db, err := sql.Open("sqlite", sqliteFileURI(dstDB, q))
 	if err != nil {
 		cleanup()
 		return nil, noop, err
 	}
 	return db, cleanup, nil
+}
+
+// sqliteFileURI builds an RFC-compliant SQLite file: URI for both POSIX paths
+// (/path/to/db) and Windows drive paths (C:\path\to\db -> file:///C:/path/to/db).
+func sqliteFileURI(path string, q url.Values) string {
+	slash := filepath.ToSlash(path)
+	if !strings.HasPrefix(slash, "/") {
+		slash = "/" + slash
+	}
+	u := url.URL{
+		Scheme:   "file",
+		Path:     slash,
+		RawQuery: q.Encode(),
+	}
+	return u.String()
 }
 
 func copyFileContents(src, dst string) error {

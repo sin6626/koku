@@ -139,3 +139,27 @@ func TestBuildSummaryText(t *testing.T) {
 		}
 	}
 }
+
+func TestPlatformShortcutAndThemeTooltips(t *testing.T) {
+	if got := shortcutLabel("darwin", "C", false); got != "⌘C" {
+		t.Errorf("darwin C = %q, want ⌘C", got)
+	}
+	if got := shortcutLabel("darwin", "R", true); got != "⇧⌘R" {
+		t.Errorf("darwin Shift+R = %q, want ⇧⌘R", got)
+	}
+	if got := shortcutLabel("windows", "C", false); got != "Ctrl+C" {
+		t.Errorf("windows C = %q, want Ctrl+C", got)
+	}
+	if got := shortcutLabel("windows", "R", true); got != "Ctrl+Shift+R" {
+		t.Errorf("windows Shift+R = %q, want Ctrl+Shift+R", got)
+	}
+	if got := systemAppearanceTooltip("darwin"); got != "跟随 macOS 系统外观" {
+		t.Errorf("darwin tip = %q", got)
+	}
+	if got := systemAppearanceTooltip("windows"); got != "跟随 Windows 系统外观" {
+		t.Errorf("windows tip = %q", got)
+	}
+	if got := systemAppearanceTooltip("linux"); got != "跟随系统外观" {
+		t.Errorf("linux tip = %q", got)
+	}
+}

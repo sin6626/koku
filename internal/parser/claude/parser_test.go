@@ -71,3 +71,26 @@ func TestParseFileStreamingDedupAndPartialLine(t *testing.T) {
 		t.Fatalf("pass 2 NextOffset = %d, want full file length", res2.NextOffset)
 	}
 }
+
+func TestParseFileWindowsEncodedProjectDirFallback(t *testing.T) {
+	subDir := filepath.Join(t.TempDir(), "C--Users-sin-Projects-koku", "sess-win", "subagents")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := filepath.Join(subDir, "agent-1.jsonl")
+	line := `{"type":"assistant","uuid":"u-win","sessionId":"sess-win","timestamp":"2026-12-01T08:00:00Z","message":{"id":"msg_win","model":"claude-opus-5-5","usage":{"input_tokens":20,"output_tokens":30}}}` + "\n"
+	if err := os.WriteFile(p, []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := ParseFile(p, 0, "", pricing.DefaultTable())
+	if err != nil {
+		t.Fatalf("ParseFile: %v", err)
+	}
+	if len(res.Events) != 1 {
+		t.Fatalf("events = %d, want 1", len(res.Events))
+	}
+	if res.Events[0].ProjectName != "koku" {
+		t.Fatalf("ProjectName = %q, want koku", res.Events[0].ProjectName)
+	}
+}

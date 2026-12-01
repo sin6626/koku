@@ -96,3 +96,52 @@ func TestNormalizeProjectNameRealGitWorktree(t *testing.T) {
 		t.Fatalf("resolveGitRepoName(%q) = (%q, %v), want (MyMainRepo, true)", wtDir, got, ok)
 	}
 }
+
+func TestNormalizeProjectNameWindows(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want string
+	}{
+		// Basic Windows drive and home/temp paths
+		{`C:\`, OtherProjectName},
+		{`C:`, OtherProjectName},
+		{`C:\Users\sin`, OtherProjectName},
+		{`C:\Users\sin\AppData\Local\Temp\koku-scratch`, OtherProjectName},
+		{`C:\Windows\Temp\abc`, OtherProjectName},
+		{`C:\Users\sin\.t3\scratch\2026-12-01-foo`, OtherProjectName},
+		{`C:\Users\sin\AppData\Roaming\Claude\scratch-workspaces\abc`, OtherProjectName},
+
+		// Standard Windows project paths
+		{`C:\Users\sin\Projects\koku`, "koku"},
+		{`D:\work\my-service`, "my-service"},
+		{`C:\Users\sin\Documents\Project\PlateCompany\plate`, "plate"},
+		{`C:\Users\sin\Documents\Project\SinProject\koku\internal\ui`, "koku"},
+
+		// Windows Orca worktrees, Claude worktrees, and Orca bots
+		{`C:\Users\sin\orca\workspaces\Suzuri\feat-a`, "Suzuri"},
+		{`C:\Users\sin\Documents\Project\PlateCompany\plate\.claude\worktrees\fix-win-1`, "plate"},
+		{`C:\Users\sin\.orca\bots\x`, "Orca · x"},
+		{`C:\Users\sin\.orca\bots\assistant\scratch`, "Orca · assistant"},
+
+		// Windows file:// URIs (standard and percent-encoded drive colon)
+		{`file:///C:/Users/sin/Projects/koku`, "koku"},
+		{`file:///c%3A/Users/sin/orca/workspaces/Suzuri/feat-a`, "Suzuri"},
+		{`file:///C:/Users/demo/.orca/bots/assistant`, "Orca · assistant"},
+		{`file:///C:/Users/sin`, OtherProjectName},
+
+		// Claude Code Windows encoded project directory names
+		{`C--Users-sin-Projects-koku`, "koku"},
+		{`C--Users-sin-Projects-my-cool-app`, "my-cool-app"},
+		{`C--Users-sin`, OtherProjectName},
+		{`C--Users-sin--orca-bots-helper`, "Orca · helper"},
+		{`C--Users-sin--t3-scratch-2026-12-01-1`, OtherProjectName},
+		{`C--Users-sin-Documents-Project-SinProject-koku`, "koku"},
+		{`C--Users-sin-Documents-Project-PlateCompany-plate--claude-worktrees-beta-fc2a`, "plate"},
+	}
+
+	for _, tc := range cases {
+		if got := NormalizeProjectName(tc.raw); got != tc.want {
+			t.Errorf("NormalizeProjectName(%q) = %q, want %q", tc.raw, got, tc.want)
+		}
+	}
+}
