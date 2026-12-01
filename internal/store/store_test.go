@@ -2,12 +2,16 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"math"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/sin6626/koku/internal/model"
+	"github.com/sin6626/koku/internal/pricing"
 )
 
 func TestStoreIncrementalAppendTruncateReplaceAndArchive(t *testing.T) {
@@ -271,57 +275,593 @@ func TestQueryOffsetComparisonModelFilterAndBucketDetails(t *testing.T) {
 	}
 }
 
-func TestSchemaVersionMismatchRebuilds(t *testing.T) {
+func TestSchemaUpgradePreservesHistoricalEvents(t *testing.T) {
 	ctx := context.Background()
-	dbPath := filepath.Join(t.TempDir(), "koku.sqlite")
-	src := SourcePaths{}
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 11, 28, 18, 0, 0, 0, loc)
 
-	st, err := Open(Options{DBPath: dbPath, Sources: &src})
+	for _, oldVer := range []string{"3", "4"} {
+		t.Run("from_v"+oldVer, func(t *testing.T) {
+			tmp := t.TempDir()
+			dbPath := filepath.Join(tmp, "koku.sqlite")
+			src := SourcePaths{
+				AntigravityBrainDir: filepath.Join(tmp, "ag-brain"),
+			}
+
+			liveFile := filepath.Join(src.AntigravityBrainDir, "live1", ".system_generated", "logs", "transcript.jsonl")
+			mustWrite(t, liveFile,
+				`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-11-28T09:00:00Z","model":"gemini-4-neon-high","input_tokens":100,"cache_read_tokens":200,"output_tokens":50}`+"\n",
+			)
+			deletedFile := filepath.Join(src.AntigravityBrainDir, "deleted1", ".system_generated", "logs", "transcript.jsonl")
+			mustWrite(t, deletedFile,
+				`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-11-28T08:00:00Z","model":"gemini-4-neon-high","input_tokens":300,"cache_read_tokens":400,"output_tokens":100}`+"\n",
+			)
+
+			st, err := Open(Options{DBPath: dbPath, Sources: &src, Location: loc})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := st.ScanIncremental(ctx); err != nil {
+				t.Fatal(err)
+			}
+			// Simulate older schema version and deleted source file.
+			if _, err := st.db.ExecContext(ctx, `UPDATE meta SET value = ? WHERE key = 'schema_version'`, oldVer); err != nil {
+				t.Fatal(err)
+			}
+			st.Close()
+			if err := os.Remove(deletedFile); err != nil {
+				t.Fatal(err)
+			}
+
+			// Re-open must perform a non-destructive forward migration to SchemaVersion:
+			// usage_events rows are preserved 100%, while file_state is cleared.
+			st2, err := Open(Options{DBPath: dbPath, Sources: &src, Location: loc})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer st2.Close()
+
+			if got := st2.getMeta(ctx, "schema_version"); got != SchemaVersion {
+				t.Fatalf("schema_version = %q, want %q", got, SchemaVersion)
+			}
+			var eventCount, stateCount int
+			if err := st2.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM usage_events`).Scan(&eventCount); err != nil {
+				t.Fatal(err)
+			}
+			if err := st2.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM file_state`).Scan(&stateCount); err != nil {
+				t.Fatal(err)
+			}
+			if eventCount != 2 {
+				t.Fatalf("expected all 2 historical events preserved across upgrade, got %d", eventCount)
+			}
+			if stateCount != 0 {
+				t.Fatalf("expected file_state cleared on upgrade, got %d", stateCount)
+			}
+
+			// Modify live file and run incremental scan: live file is re-parsed from 0,
+			// deleted file's historical row remains intact.
+			mustWrite(t, liveFile,
+				`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-11-28T09:00:00Z","model":"gemini-4-neon-high","input_tokens":150,"cache_read_tokens":200,"output_tokens":50}`+"\n",
+			)
+			m, err := st2.ScanIncremental(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if m.FilesUpdated != 1 || m.TotalEvents != 2 {
+				t.Fatalf("unexpected post-upgrade scan meta: %+v", m)
+			}
+			data, err := st2.Query(ctx, model.QueryFilter{Range: model.RangeAll, Now: now})
+			if err != nil {
+				t.Fatal(err)
+			}
+			// deleted (300+400+100=800) + updated live (150+200+50=400) = 1200
+			if data.Summary.TotalTokens != 1200 {
+				t.Fatalf("post-upgrade total tokens = %d, want 1200", data.Summary.TotalTokens)
+			}
+		})
+	}
+
+	t.Run("adds_missing_columns_idempotently", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "legacy-cols.sqlite")
+		rawDB, err := sql.Open("sqlite", dbPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Seed a stripped older schema missing reasoning_tokens and cost_usd.
+		_, err = rawDB.ExecContext(ctx, `
+			CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+			INSERT INTO meta(key, value) VALUES('schema_version', '2');
+			CREATE TABLE file_state (path TEXT PRIMARY KEY, provider TEXT NOT NULL);
+			INSERT INTO file_state(path, provider) VALUES('/gone.jsonl', 'claude');
+			CREATE TABLE usage_events (
+				event_key TEXT PRIMARY KEY,
+				provider TEXT NOT NULL,
+				session_id TEXT NOT NULL,
+				project_name TEXT NOT NULL,
+				model TEXT NOT NULL,
+				ts_unix INTEGER NOT NULL,
+				day_local TEXT NOT NULL,
+				hour_local INTEGER NOT NULL,
+				input_tokens INTEGER NOT NULL,
+				output_tokens INTEGER NOT NULL,
+				cache_read_tokens INTEGER NOT NULL,
+				cache_write_tokens INTEGER NOT NULL,
+				source_path TEXT NOT NULL
+			);
+			INSERT INTO usage_events VALUES(
+				'claude:s0:m0', 'claude', 's0', 'koku', 'claude-opus-5-5',
+				1764320400, '2026-11-28', 17, 100, 50, 200, 0, '/gone.jsonl'
+			);
+		`)
+		rawDB.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		src := SourcePaths{}
+		st, err := Open(Options{DBPath: dbPath, Sources: &src, Location: loc})
+		if err != nil {
+			t.Fatalf("Open legacy-cols DB: %v", err)
+		}
+		defer st.Close()
+
+		data, err := st.Query(ctx, model.QueryFilter{Range: model.RangeAll, Now: now})
+		if err != nil {
+			t.Fatalf("Query after column migration: %v", err)
+		}
+		if data.Summary.EventCount != 1 || data.Summary.TotalTokens != 350 {
+			t.Fatalf("expected 1 preserved event with 350 tokens, got count=%d total=%d", data.Summary.EventCount, data.Summary.TotalTokens)
+		}
+	})
+}
+
+func TestDeletedSourcePreservedAcrossIncrementalAndForceFullRescan(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 11, 28, 18, 0, 0, 0, loc)
+
+	sources := SourcePaths{
+		ClaudeProjectsDir:   filepath.Join(tmp, "claude"),
+		CodexSessionsDir:    filepath.Join(tmp, "codex-sessions"),
+		AntigravityBrainDir: filepath.Join(tmp, "ag-brain"),
+	}
+
+	claudeFile := filepath.Join(sources.ClaudeProjectsDir, "-Users-sin-Documents-Project-SinProject-koku", "old-session.jsonl")
+	mustWrite(t, claudeFile,
+		`{"type":"assistant","uuid":"u1","sessionId":"s-old","cwd":"/Users/sin/Documents/Project/SinProject/koku","timestamp":"2026-11-28T09:00:00Z","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":100000,"output_tokens":50000,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}`+"\n",
+	)
+	codexFile := filepath.Join(sources.CodexSessionsDir, "2026", "11", "28", "old-codex.jsonl")
+	mustWrite(t, codexFile,
+		`{"timestamp":"2026-11-28T09:10:00Z","type":"session_meta","payload":{"id":"c-old","cwd":"/Users/sin/Documents/Project/SinProject/koku"}}`+"\n"+
+			`{"timestamp":"2026-11-28T09:10:01Z","type":"turn_context","payload":{"model":"gpt-6.2-astra"}}`+"\n"+
+			`{"timestamp":"2026-11-28T09:10:05Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000,"cached_input_tokens":400,"output_tokens":100,"total_tokens":1100}}}}`+"\n",
+	)
+	agFile := filepath.Join(sources.AntigravityBrainDir, "live-ag", ".system_generated", "logs", "transcript.jsonl")
+	mustWrite(t, agFile,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-11-28T09:20:00Z","model":"gemini-4-neon-high","input_tokens":100,"cache_read_tokens":200,"output_tokens":50}`+"\n",
+	)
+
+	dbPath := filepath.Join(tmp, "ledger", "koku.sqlite")
+	st, err := Open(Options{DBPath: dbPath, Sources: &sources, Location: loc})
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Manually inject an old schema_version and a dummy event
-	if _, err := st.db.ExecContext(ctx, `UPDATE meta SET value = '0' WHERE key = 'schema_version'`); err != nil {
+	if _, err := st.ScanIncremental(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.db.ExecContext(ctx, `INSERT INTO usage_events VALUES('old', 'claude', 's', 'p', 'm', 1, '2026-01-01', 0, 1, 1, 0, 0, 0, 0, '/x')`); err != nil {
+
+	// Delete old Claude and Codex source files, and append a new turn to the live Antigravity file.
+	if err := os.Remove(claudeFile); err != nil {
 		t.Fatal(err)
+	}
+	if err := os.Remove(codexFile); err != nil {
+		t.Fatal(err)
+	}
+	mustAppend(t, agFile,
+		`{"step_index":2,"type":"PLANNER_RESPONSE","created_at":"2026-11-28T09:25:00Z","model":"gemini-4-neon-high","input_tokens":100,"cache_read_tokens":100,"output_tokens":50}`+"\n",
+	)
+
+	// 1. Incremental scan preserves deleted sources and ingests appended turn from live source.
+	mInc, err := st.ScanIncremental(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mInc.TotalEvents != 4 {
+		t.Fatalf("incremental scan lost deleted-source events: total=%d, want 4", mInc.TotalEvents)
+	}
+	incData, err := st.Query(ctx, model.QueryFilter{Range: model.RangeAll, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Claude (150000) + Codex (1100) + AG step1 (350) + AG step2 (250) = 151700
+	if incData.Summary.TotalTokens != 151700 {
+		t.Fatalf("after incremental scan total = %d, want 151700", incData.Summary.TotalTokens)
+	}
+
+	// 2. ForceFullRescan refreshes live files from byte 0 while preserving 100% of deleted-source history.
+	// Replacing agFile with only 1 step proves stale rows for live files are cleared and re-parsed,
+	// whereas deleted source files' rows remain untouched.
+	mustWrite(t, agFile,
+		`{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-11-28T09:20:00Z","model":"gemini-4-neon-high","input_tokens":50,"cache_read_tokens":50,"output_tokens":50}`+"\n",
+	)
+	mFull, err := st.ForceFullRescan(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mFull.TotalEvents != 3 {
+		t.Fatalf("ForceFullRescan unexpected event count: total=%d, want 3", mFull.TotalEvents)
+	}
+	fullData, err := st.Query(ctx, model.QueryFilter{Range: model.RangeAll, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Claude (150000) + Codex (1100) + shrunk AG (150) = 151250
+	if fullData.Summary.TotalTokens != 151250 {
+		t.Fatalf("after ForceFullRescan total = %d, want 151250", fullData.Summary.TotalTokens)
 	}
 	st.Close()
 
-	// Re-open must detect schema mismatch and wipe stale records
-	st2, err := Open(Options{DBPath: dbPath, Sources: &src})
+	// 3. Re-opening with updated pricing and running ForceFullRescan recalculates
+	// cost_usd for preserved deleted-source events without touching token counts.
+	overridePath := filepath.Join(tmp, "pricing.json")
+	mustWrite(t, overridePath, `{"claude-opus-5": {"input_per_m": 10.0, "output_per_m": 50.0, "cache_read_per_m": 1.0, "cache_write_per_m": 12.5}}`)
+	customPrices, err := pricing.LoadWithOverride(overridePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st2, err := Open(Options{DBPath: dbPath, Sources: &sources, Pricing: customPrices, Location: loc})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st2.Close()
 
-	var count int
-	if err := st2.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM usage_events`).Scan(&count); err != nil {
+	if _, err := st2.ForceFullRescan(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if count != 0 {
-		t.Fatalf("expected schema rebuild to clear old events, got %d", count)
+	repriced, err := st2.Query(ctx, model.QueryFilter{Range: model.RangeAll, Provider: model.ProviderClaude, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if repriced.Summary.InputTokens != 100000 || repriced.Summary.OutputTokens != 50000 || repriced.Summary.TotalTokens != 150000 {
+		t.Fatalf("preserved Claude tokens mutated during reprice: %+v", repriced.Summary)
+	}
+	// Expected new cost: 100k * 10 / 1M + 50k * 50 / 1M = 1.0 + 2.5 = 3.50 USD
+	if math.Abs(repriced.Summary.CostUSD-3.5) > 1e-6 {
+		t.Fatalf("preserved Claude repriced cost = %.6f, want 3.5", repriced.Summary.CostUSD)
+	}
+}
+
+func TestForceFullRescanSharedEventKeyAcrossFiles(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 11, 28, 18, 0, 0, 0, loc)
+
+	sources := SourcePaths{
+		ClaudeProjectsDir: filepath.Join(tmp, "claude"),
+	}
+	projDir := filepath.Join(sources.ClaudeProjectsDir, "-Users-sin-Documents-Project-SinProject-koku")
+	fileA := filepath.Join(projDir, "a-main.jsonl")
+	fileB := filepath.Join(projDir, "b-fork.jsonl")
+
+	sharedLine := `{"type":"assistant","uuid":"u-shared","sessionId":"s-shared","cwd":"/Users/sin/Documents/Project/SinProject/koku","timestamp":"2026-11-28T09:00:00Z","message":{"id":"m-shared","model":"claude-opus-5-5","usage":{"input_tokens":100,"output_tokens":50}}}` + "\n"
+	onlyALine := `{"type":"assistant","uuid":"u-a","sessionId":"s-shared","cwd":"/Users/sin/Documents/Project/SinProject/koku","timestamp":"2026-11-28T09:05:00Z","message":{"id":"m-only-a","model":"claude-opus-5-5","usage":{"input_tokens":200,"output_tokens":100}}}` + "\n"
+	onlyBLine := `{"type":"assistant","uuid":"u-b","sessionId":"s-shared","cwd":"/Users/sin/Documents/Project/SinProject/koku","timestamp":"2026-11-28T09:10:00Z","message":{"id":"m-only-b","model":"claude-opus-5-5","usage":{"input_tokens":400,"output_tokens":200}}}` + "\n"
+
+	mustWrite(t, fileA, sharedLine+onlyALine)
+	mustWrite(t, fileB, sharedLine+onlyBLine)
+
+	st, err := Open(Options{
+		DBPath:   filepath.Join(tmp, "koku.sqlite"),
+		Sources:  &sources,
+		Location: loc,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	if _, err := st.ScanIncremental(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Run ForceFullRescan twice to verify batch-delete-then-upsert never drops the shared event_key.
+	for i := 0; i < 2; i++ {
+		meta, err := st.ForceFullRescan(ctx)
+		if err != nil {
+			t.Fatalf("ForceFullRescan #%d: %v", i+1, err)
+		}
+		if meta.TotalEvents != 3 {
+			t.Fatalf("ForceFullRescan #%d total events = %d, want 3", i+1, meta.TotalEvents)
+		}
+		data, err := st.Query(ctx, model.QueryFilter{Range: model.RangeAll, Now: now})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// shared (150) + onlyA (300) + onlyB (600) = 1050
+		if data.Summary.TotalTokens != 1050 {
+			t.Fatalf("ForceFullRescan #%d total tokens = %d, want 1050", i+1, data.Summary.TotalTokens)
+		}
+	}
+
+	// Delete fileA (which may own the shared event_key's source_path) and ForceFullRescan:
+	// onlyA must be preserved, shared must stay deduplicated via fileB, total remains 1050.
+	if err := os.Remove(fileA); err != nil {
+		t.Fatal(err)
+	}
+	meta, err := st.ForceFullRescan(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if meta.TotalEvents != 3 {
+		t.Fatalf("after deleting fileA + ForceFullRescan total events = %d, want 3", meta.TotalEvents)
+	}
+	data, err := st.Query(ctx, model.QueryFilter{Range: model.RangeAll, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data.Summary.TotalTokens != 1050 {
+		t.Fatalf("after deleting fileA + ForceFullRescan total tokens = %d, want 1050", data.Summary.TotalTokens)
+	}
+}
+
+func TestLegacyDBMigrationPreservesWALTransactions(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 11, 28, 18, 0, 0, 0, loc)
+
+	legacyPath := filepath.Join(tmp, "legacy", "Caches", "com.sin6626.koku", "koku.sqlite")
+	targetPath := filepath.Join(tmp, "target", "Application Support", "com.sin6626.koku", "koku.sqlite")
+	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed a v4 WAL-mode legacy DB with uncheckpointed committed transactions sitting in -wal.
+	legacyDB, err := sql.Open("sqlite", legacyPath+"?_pragma=journal_mode(WAL)&_pragma=wal_autocheckpoint(0)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyDB.SetMaxOpenConns(1)
+	if _, err := legacyDB.ExecContext(ctx, `
+		CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+		INSERT INTO meta(key, value) VALUES('schema_version', '4');
+		INSERT INTO meta(key, value) VALUES('scan_id', '3');
+		CREATE TABLE file_state (
+			path TEXT PRIMARY KEY, provider TEXT NOT NULL, inode INTEGER NOT NULL,
+			size INTEGER NOT NULL, mtime_ns INTEGER NOT NULL, parsed_offset INTEGER NOT NULL,
+			state_json TEXT NOT NULL, last_seen_scan_id INTEGER NOT NULL
+		);
+		CREATE TABLE usage_events (
+			event_key TEXT PRIMARY KEY, provider TEXT NOT NULL, session_id TEXT NOT NULL,
+			project_name TEXT NOT NULL, model TEXT NOT NULL, ts_unix INTEGER NOT NULL,
+			day_local TEXT NOT NULL, hour_local INTEGER NOT NULL,
+			input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL,
+			cache_read_tokens INTEGER NOT NULL, cache_write_tokens INTEGER NOT NULL,
+			reasoning_tokens INTEGER NOT NULL, cost_usd REAL NOT NULL, source_path TEXT NOT NULL
+		);
+		INSERT INTO usage_events VALUES
+			('claude:s1:m1', 'claude', 's1', 'koku', 'claude-opus-5-5', 1764320400, '2026-11-28', 17, 1000, 500, 2000, 100, 0, 0.02, '/deleted/s1.jsonl'),
+			('codex:c1:1', 'codex', 'c1', 'koku', 'gpt-6.2-astra', 1764321000, '2026-11-28', 17, 600, 100, 400, 0, 20, 0.01, '/deleted/c1.jsonl');
+	`); err != nil {
+		legacyDB.Close()
+		t.Fatal(err)
+	}
+	// Hold a read transaction on a second connection so closing or migrating encounters an active -wal file.
+	readerDB, err := sql.Open("sqlite", legacyPath+"?_pragma=busy_timeout(5000)")
+	if err != nil {
+		legacyDB.Close()
+		t.Fatal(err)
+	}
+	readTx, err := readerDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		readerDB.Close()
+		legacyDB.Close()
+		t.Fatal(err)
+	}
+	var preCount int
+	if err := readTx.QueryRowContext(ctx, `SELECT COUNT(*) FROM usage_events`).Scan(&preCount); err != nil {
+		t.Fatal(err)
+	}
+
+	// Commit another transaction while readerDB holds a snapshot -> forces data into -wal.
+	if _, err := legacyDB.ExecContext(ctx, `
+		INSERT INTO usage_events VALUES
+			('ag:a1:1', 'antigravity', 'a1', 'koku', 'gemini-4-neon-high', 1764321600, '2026-11-28', 17, 300, 100, 700, 0, 0, 0.005, '/deleted/a1.jsonl');
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	walInfo, err := os.Stat(legacyPath + "-wal")
+	if err != nil || walInfo.Size() == 0 {
+		t.Fatalf("expected non-empty -wal file before migration, err=%v", err)
+	}
+
+	// Run migration while uncheckpointed WAL transactions are present.
+	if err := migrateLegacyDBIfNeeded(legacyPath, targetPath); err != nil {
+		t.Fatalf("migrateLegacyDBIfNeeded: %v", err)
+	}
+	_ = readTx.Rollback()
+	_ = readerDB.Close()
+	_ = legacyDB.Close()
+
+	// Legacy file must NOT be deleted.
+	if _, err := os.Stat(legacyPath); err != nil {
+		t.Fatalf("legacy DB must be preserved untouched: %v", err)
+	}
+
+	// Open migrated target DB and verify 100% of events & tokens (including WAL commit) are present.
+	emptySrc := SourcePaths{}
+	st, err := Open(Options{DBPath: targetPath, Sources: &emptySrc, Location: loc})
+	if err != nil {
+		t.Fatalf("Open migrated DB: %v", err)
+	}
+	data, err := st.Query(ctx, model.QueryFilter{Range: model.RangeAll, Now: now})
+	if err != nil {
+		st.Close()
+		t.Fatal(err)
+	}
+	// Total tokens: (1000+500+2000+100=3600) + (600+100+400=1100) + (300+100+700=1100) = 5800
+	if data.Summary.EventCount != 3 || data.Summary.TotalTokens != 5800 {
+		st.Close()
+		t.Fatalf("migrated DB mismatch: events=%d total=%d, want 3 and 5800", data.Summary.EventCount, data.Summary.TotalTokens)
+	}
+	if gotVer := st.getMeta(ctx, "schema_version"); gotVer != SchemaVersion {
+		st.Close()
+		t.Fatalf("migrated DB schema_version = %q, want %q", gotVer, SchemaVersion)
+	}
+	// Add a 4th event to target DB, then re-run migrateLegacyDBIfNeeded -> must be a no-op!
+	if _, err := st.db.ExecContext(ctx, `
+		INSERT INTO usage_events VALUES
+			('ag:a2:1', 'antigravity', 'a2', 'koku', 'gemini-4-neon-high', 1764322000, '2026-11-28', 17, 10, 10, 0, 0, 0, 0.001, '/deleted/a2.jsonl');
+	`); err != nil {
+		st.Close()
+		t.Fatal(err)
+	}
+	st.Close()
+
+	if err := migrateLegacyDBIfNeeded(legacyPath, targetPath); err != nil {
+		t.Fatalf("idempotent migrateLegacyDBIfNeeded: %v", err)
+	}
+	st2, err := Open(Options{DBPath: targetPath, Sources: &emptySrc, Location: loc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st2.Close()
+	data2, err := st2.Query(ctx, model.QueryFilter{Range: model.RangeAll, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data2.Summary.EventCount != 4 || data2.Summary.TotalTokens != 5820 {
+		t.Fatalf("re-migration overwrote target DB: events=%d total=%d, want 4 and 5820", data2.Summary.EventCount, data2.Summary.TotalTokens)
+	}
+
+	// Also exercise copyMigrateSQLite fallback directly.
+	fallbackTarget := filepath.Join(tmp, "fallback", "koku.sqlite")
+	if err := os.MkdirAll(filepath.Dir(fallbackTarget), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyMigrateSQLite(legacyPath, fallbackTarget); err != nil {
+		t.Fatalf("copyMigrateSQLite: %v", err)
+	}
+	st3, err := Open(Options{DBPath: fallbackTarget, Sources: &emptySrc, Location: loc})
+	if err != nil {
+		t.Fatalf("Open fallback migrated DB: %v", err)
+	}
+	defer st3.Close()
+	data3, err := st3.Query(ctx, model.QueryFilter{Range: model.RangeAll, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data3.Summary.EventCount != 3 || data3.Summary.TotalTokens != 5800 {
+		t.Fatalf("fallback migrated DB mismatch: events=%d total=%d, want 3 and 5800", data3.Summary.EventCount, data3.Summary.TotalTokens)
+	}
+}
+
+func TestOpenDefaultPathAutoMigratesLegacyDB(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 11, 28, 18, 0, 0, 0, loc)
+
+	switch runtime.GOOS {
+	case "windows":
+		t.Setenv("USERPROFILE", tmp)
+		t.Setenv("AppData", filepath.Join(tmp, "AppData", "Roaming"))
+		t.Setenv("LocalAppData", filepath.Join(tmp, "AppData", "Local"))
+	case "darwin":
+		t.Setenv("HOME", tmp)
+	default:
+		t.Setenv("HOME", tmp)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(tmp, "config"))
+		t.Setenv("XDG_CACHE_HOME", filepath.Join(tmp, "cache"))
+	}
+
+	legacyPath := legacyDBPath()
+	targetPath := DefaultDBPath()
+	if legacyPath == "" || targetPath == "" || legacyPath == targetPath {
+		t.Fatalf("unexpected paths: legacy=%q target=%q", legacyPath, targetPath)
+	}
+	if err := os.MkdirAll(filepath.Dir(legacyPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Seed a v4 DB at legacyPath.
+	emptySrc := SourcePaths{}
+	seed, err := Open(Options{DBPath: legacyPath, Sources: &emptySrc, Location: loc})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := seed.db.ExecContext(ctx, `UPDATE meta SET value = '4' WHERE key = 'schema_version'`); err != nil {
+		seed.Close()
+		t.Fatal(err)
+	}
+	if _, err := seed.db.ExecContext(ctx, `
+		INSERT INTO usage_events VALUES
+			('claude:auto:1', 'claude', 'auto', 'koku', 'claude-opus-5-5', 1764320400, '2026-11-28', 17, 400, 100, 500, 0, 0, 0.01, '/deleted/auto.jsonl')
+	`); err != nil {
+		seed.Close()
+		t.Fatal(err)
+	}
+	seed.Close()
+
+	// Open with empty DBPath must auto-migrate legacyPath -> targetPath.
+	st, err := Open(Options{Sources: &emptySrc, Location: loc})
+	if err != nil {
+		t.Fatalf("Open default path: %v", err)
+	}
+	defer st.Close()
+
+	if st.DBPath() != targetPath {
+		t.Fatalf("opened DBPath = %q, want %q", st.DBPath(), targetPath)
+	}
+	data, err := st.Query(ctx, model.QueryFilter{Range: model.RangeAll, Now: now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if data.Summary.EventCount != 1 || data.Summary.TotalTokens != 1000 {
+		t.Fatalf("auto-migrated default DB mismatch: events=%d total=%d, want 1 and 1000", data.Summary.EventCount, data.Summary.TotalTokens)
+	}
+	if _, err := os.Stat(legacyPath); err != nil {
+		t.Fatalf("legacy DB must not be deleted: %v", err)
 	}
 }
 
 func TestDefaultDBPathAndSourceEnvOverrides(t *testing.T) {
-	darwinDB := defaultDBPathForOS("darwin", "/Users/sin", "/Users/sin/Library/Caches")
-	wantDarwin := filepath.Join("/Users/sin", "Library", "Caches", "com.sin6626.koku", "koku.sqlite")
+	darwinDB := defaultDBPathForOS("darwin", "/Users/sin", "/Users/sin/Library/Application Support")
+	wantDarwin := filepath.Join("/Users/sin", "Library", "Application Support", "com.sin6626.koku", "koku.sqlite")
 	if darwinDB != wantDarwin {
 		t.Fatalf("darwin DB path = %q, want %q", darwinDB, wantDarwin)
 	}
 
-	winDB := defaultDBPathForOS("windows", `C:\Users\sin`, `C:\Users\sin\AppData\Local`)
-	wantWin := filepath.Join(`C:\Users\sin\AppData\Local`, "Koku", "koku.sqlite")
+	winDB := defaultDBPathForOS("windows", `C:\Users\sin`, `C:\Users\sin\AppData\Roaming`)
+	wantWin := filepath.Join(`C:\Users\sin\AppData\Roaming`, "Koku", "koku.sqlite")
 	if winDB != wantWin {
 		t.Fatalf("windows DB path = %q, want %q", winDB, wantWin)
 	}
 
+	linuxDB := defaultDBPathForOS("linux", "/home/sin", "/home/sin/.config")
+	wantLinux := filepath.Join("/home/sin/.config", "Koku", "koku.sqlite")
+	if linuxDB != wantLinux {
+		t.Fatalf("linux DB path = %q, want %q", linuxDB, wantLinux)
+	}
+
 	fallbackDB := defaultDBPathForOS("linux", "/home/sin", "")
-	wantFallback := filepath.Join("/home/sin", ".cache", "koku", "koku.sqlite")
+	wantFallback := filepath.Join("/home/sin", ".config", "koku", "koku.sqlite")
 	if fallbackDB != wantFallback {
 		t.Fatalf("fallback DB path = %q, want %q", fallbackDB, wantFallback)
+	}
+
+	legacyDarwin := legacyDBPathForOS("darwin", "/Users/sin", "/Users/sin/Library/Caches")
+	wantLegacyDarwin := filepath.Join("/Users/sin", "Library", "Caches", "com.sin6626.koku", "koku.sqlite")
+	if legacyDarwin != wantLegacyDarwin {
+		t.Fatalf("legacy darwin DB path = %q, want %q", legacyDarwin, wantLegacyDarwin)
+	}
+
+	legacyWin := legacyDBPathForOS("windows", `C:\Users\sin`, `C:\Users\sin\AppData\Local`)
+	wantLegacyWin := filepath.Join(`C:\Users\sin\AppData\Local`, "Koku", "koku.sqlite")
+	if legacyWin != wantLegacyWin {
+		t.Fatalf("legacy windows DB path = %q, want %q", legacyWin, wantLegacyWin)
 	}
 
 	customClaude := filepath.Join(t.TempDir(), "my-claude")

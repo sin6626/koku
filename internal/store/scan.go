@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"github.com/sin6626/koku/internal/parser/antigravity"
 	"github.com/sin6626/koku/internal/parser/claude"
 	"github.com/sin6626/koku/internal/parser/codex"
+	"github.com/sin6626/koku/internal/pricing"
 )
 
 type fileStateRow struct {
@@ -58,8 +60,11 @@ func (s *Store) ScanIncremental(ctx context.Context) (model.ScanMeta, error) {
 	return s.scanLocked(ctx, false)
 }
 
-// ForceFullRescan wipes file_state and usage_events inside a transaction and
-// rebuilds all records from byte 0 across all providers.
+// ForceFullRescan clears file_state and re-parses every log file currently
+// present on disk from byte 0 while preserving all historical usage_events
+// whose source files have been deleted. Preserved historical rows also have
+// their cost_usd recalculated against the current pricing table without
+// altering any token counts or metadata.
 func (s *Store) ForceFullRescan(ctx context.Context) (model.ScanMeta, error) {
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
@@ -68,6 +73,14 @@ func (s *Store) ForceFullRescan(ctx context.Context) (model.ScanMeta, error) {
 
 func (s *Store) scanLocked(ctx context.Context, forceFull bool) (model.ScanMeta, error) {
 	started := time.Now()
+
+	prices := s.Pricing()
+	if forceFull && !s.customPricing {
+		if reloaded, err := pricing.LoadWithOverride(pricing.DefaultOverridePath()); err == nil && reloaded != nil {
+			prices = reloaded
+			s.prices.Store(reloaded)
+		}
+	}
 
 	prevStates := make(map[string]fileStateRow)
 	if !forceFull {
@@ -86,15 +99,15 @@ func (s *Store) scanLocked(ctx context.Context, forceFull bool) (model.ScanMeta,
 	wg.Add(3)
 	go func() {
 		defer wg.Done()
-		outcomes[0] = s.scanClaude(ctx, prevStates)
+		outcomes[0] = s.scanClaude(ctx, prevStates, prices)
 	}()
 	go func() {
 		defer wg.Done()
-		outcomes[1] = s.scanCodex(ctx, prevStates)
+		outcomes[1] = s.scanCodex(ctx, prevStates, prices)
 	}()
 	go func() {
 		defer wg.Done()
-		outcomes[2] = s.scanAntigravity(ctx, prevStates)
+		outcomes[2] = s.scanAntigravity(ctx, prevStates, prices)
 	}()
 	wg.Wait()
 
@@ -102,7 +115,7 @@ func (s *Store) scanLocked(ctx context.Context, forceFull bool) (model.ScanMeta,
 		return model.ScanMeta{}, err
 	}
 
-	meta, err := s.commitScan(ctx, outcomes[:], forceFull, started)
+	meta, err := s.commitScan(ctx, outcomes[:], forceFull, prices, started)
 	if err != nil {
 		return model.ScanMeta{}, err
 	}
@@ -129,7 +142,7 @@ func (s *Store) loadFileStates(ctx context.Context) (map[string]fileStateRow, er
 	return out, rows.Err()
 }
 
-func (s *Store) scanClaude(ctx context.Context, prev map[string]fileStateRow) providerScanOutcome {
+func (s *Store) scanClaude(ctx context.Context, prev map[string]fileStateRow, prices *pricing.Table) providerScanOutcome {
 	var out providerScanOutcome
 	if s.sources.ClaudeProjectsDir == "" {
 		return out
@@ -166,7 +179,7 @@ func (s *Store) scanClaude(ctx context.Context, prev map[string]fileStateRow) pr
 			reset = true
 		}
 
-		res, err := claude.ParseFile(path, offset, stateJSON, s.prices)
+		res, err := claude.ParseFile(path, offset, stateJSON, prices)
 		if err != nil {
 			continue
 		}
@@ -183,7 +196,7 @@ func (s *Store) scanClaude(ctx context.Context, prev map[string]fileStateRow) pr
 	return out
 }
 
-func (s *Store) scanCodex(ctx context.Context, prev map[string]fileStateRow) providerScanOutcome {
+func (s *Store) scanCodex(ctx context.Context, prev map[string]fileStateRow, prices *pricing.Table) providerScanOutcome {
 	var out providerScanOutcome
 	files := collectJSONLRecursive(s.sources.CodexSessionsDir)
 	files = append(files, collectJSONLRecursive(s.sources.CodexArchivedDir)...)
@@ -214,7 +227,7 @@ func (s *Store) scanCodex(ctx context.Context, prev map[string]fileStateRow) pro
 			reset = true
 		}
 
-		res, err := codex.ParseFile(path, offset, stateJSON, s.prices)
+		res, err := codex.ParseFile(path, offset, stateJSON, prices)
 		if err != nil {
 			continue
 		}
@@ -231,7 +244,7 @@ func (s *Store) scanCodex(ctx context.Context, prev map[string]fileStateRow) pro
 	return out
 }
 
-func (s *Store) scanAntigravity(ctx context.Context, prev map[string]fileStateRow) providerScanOutcome {
+func (s *Store) scanAntigravity(ctx context.Context, prev map[string]fileStateRow, prices *pricing.Table) providerScanOutcome {
 	var out providerScanOutcome
 
 	workspaces := antigravity.LoadWorkspaceMap(
@@ -271,7 +284,7 @@ func (s *Store) scanAntigravity(ctx context.Context, prev map[string]fileStateRo
 				reset = true
 			}
 
-			res, err := antigravity.ParseTranscriptFile(path, offset, workspaces, s.prices)
+			res, err := antigravity.ParseTranscriptFile(path, offset, workspaces, prices)
 			if err != nil {
 				continue
 			}
@@ -316,7 +329,7 @@ func (s *Store) scanAntigravity(ctx context.Context, prev map[string]fileStateRo
 				continue
 			}
 
-			events, err := antigravity.ParseConversationDB(dbPath, workspaces, s.prices)
+			events, err := antigravity.ParseConversationDB(dbPath, workspaces, prices)
 			if err != nil {
 				continue
 			}
@@ -335,7 +348,7 @@ func (s *Store) scanAntigravity(ctx context.Context, prev map[string]fileStateRo
 	return out
 }
 
-func (s *Store) commitScan(ctx context.Context, outcomes []providerScanOutcome, forceFull bool, started time.Time) (model.ScanMeta, error) {
+func (s *Store) commitScan(ctx context.Context, outcomes []providerScanOutcome, forceFull bool, prices *pricing.Table, started time.Time) (model.ScanMeta, error) {
 	scanID := s.nextScanID(ctx)
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -345,10 +358,10 @@ func (s *Store) commitScan(ctx context.Context, outcomes []providerScanOutcome, 
 	defer tx.Rollback()
 
 	if forceFull {
+		// Clear only file_state cursors so every file still on disk is re-parsed
+		// from byte 0. Never execute a global DELETE FROM usage_events so
+		// historical events from deleted source files remain permanently intact.
 		if _, err := tx.ExecContext(ctx, `DELETE FROM file_state`); err != nil {
-			return model.ScanMeta{}, err
-		}
-		if _, err := tx.ExecContext(ctx, `DELETE FROM usage_events`); err != nil {
 			return model.ScanMeta{}, err
 		}
 	}
@@ -418,6 +431,10 @@ func (s *Store) commitScan(ctx context.Context, outcomes []providerScanOutcome, 
 	var dedupOrder []string
 	var updatesToRecord []scanUpdate
 
+	presentPaths := make(map[string]struct{})
+	deletePathSeen := make(map[string]struct{})
+	var deletePaths []string
+
 	for _, oc := range outcomes {
 		meta.FilesScanned += oc.filesScanned
 		meta.FilesSkipped += len(oc.skippedPaths)
@@ -430,9 +447,11 @@ func (s *Store) commitScan(ctx context.Context, outcomes []providerScanOutcome, 
 		}
 
 		for _, upd := range oc.updates {
-			if upd.ResetSource {
-				if _, err := deleteSourceStmt.ExecContext(ctx, upd.Path); err != nil {
-					return model.ScanMeta{}, err
+			presentPaths[upd.Path] = struct{}{}
+			if forceFull || upd.ResetSource {
+				if _, seen := deletePathSeen[upd.Path]; !seen {
+					deletePathSeen[upd.Path] = struct{}{}
+					deletePaths = append(deletePaths, upd.Path)
 				}
 			}
 			for _, ev := range upd.Events {
@@ -445,6 +464,16 @@ func (s *Store) commitScan(ctx context.Context, outcomes []providerScanOutcome, 
 		}
 	}
 
+	// Phase 1: delete stale rows for all present (on forceFull) or reset source paths
+	// BEFORE upserting any events, so cross-file shared event_keys are never dropped
+	// by a subsequent file's delete.
+	for _, p := range deletePaths {
+		if _, err := deleteSourceStmt.ExecContext(ctx, p); err != nil {
+			return model.ScanMeta{}, err
+		}
+	}
+
+	// Phase 2: upsert deduplicated events from all updated files.
 	for _, key := range dedupOrder {
 		ev := dedupEvents[key]
 		localTS := ev.Timestamp.In(s.loc)
@@ -470,6 +499,14 @@ func (s *Store) commitScan(ctx context.Context, outcomes []providerScanOutcome, 
 			return model.ScanMeta{}, err
 		}
 		meta.EventsUpserted++
+	}
+
+	// Phase 3: on forceFull, refresh cost_usd for preserved historical rows whose
+	// source files are no longer on disk, leaving token counts and metadata untouched.
+	if forceFull && prices != nil {
+		if err := repricePreservedEventsTx(ctx, tx, prices, presentPaths, dedupEvents); err != nil {
+			return model.ScanMeta{}, err
+		}
 	}
 
 	for _, upd := range updatesToRecord {
@@ -519,6 +556,78 @@ func (s *Store) commitScan(ctx context.Context, outcomes []providerScanOutcome, 
 	}
 	_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM usage_events`).Scan(&meta.TotalEvents)
 	return meta, nil
+}
+
+func repricePreservedEventsTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	prices *pricing.Table,
+	presentPaths map[string]struct{},
+	upserted map[string]model.UsageEvent,
+) error {
+	rows, err := tx.QueryContext(ctx, `
+		SELECT event_key, model, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd, source_path
+		FROM usage_events
+	`)
+	if err != nil {
+		return err
+	}
+
+	type costPatch struct {
+		eventKey string
+		costUSD  float64
+	}
+	var patches []costPatch
+
+	for rows.Next() {
+		var (
+			eventKey   string
+			modelName  string
+			inTok      int64
+			outTok     int64
+			crTok      int64
+			cwTok      int64
+			oldCost    float64
+			sourcePath string
+		)
+		if err := rows.Scan(&eventKey, &modelName, &inTok, &outTok, &crTok, &cwTok, &oldCost, &sourcePath); err != nil {
+			rows.Close()
+			return err
+		}
+		if _, onDisk := presentPaths[sourcePath]; onDisk {
+			continue
+		}
+		if _, fresh := upserted[eventKey]; fresh {
+			continue
+		}
+		newCost := prices.CostUSD(modelName, inTok, outTok, crTok, cwTok)
+		if math.Abs(newCost-oldCost) > 1e-12 {
+			patches = append(patches, costPatch{eventKey: eventKey, costUSD: newCost})
+		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+
+	if len(patches) == 0 {
+		return nil
+	}
+	stmt, err := tx.PrepareContext(ctx, `UPDATE usage_events SET cost_usd = ? WHERE event_key = ?`)
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+
+	for _, p := range patches {
+		if _, err := stmt.ExecContext(ctx, p.costUSD, p.eventKey); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func setMetaTx(ctx context.Context, tx *sql.Tx, k, v string) error {

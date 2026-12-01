@@ -553,7 +553,7 @@ func (d *Dashboard) renderTopBar(c *ui.Context, pal Palette) {
 			if d.renderSubtleButton(c, "btn-refresh", "刷新", fmt.Sprintf("增量同步 (%s)", shortcutLabel(runtime.GOOS, "R", false)), d.scanning, pal) {
 				d.TriggerScan(false)
 			}
-			if d.renderSubtleButton(c, "btn-rescan", "全量重扫", fmt.Sprintf("清空缓存并从头全量扫描 (%s)", shortcutLabel(runtime.GOOS, "R", true)), d.scanning, pal) {
+			if d.renderSubtleButton(c, "btn-rescan", "全量重扫", fmt.Sprintf("重新扫描现存日志，保留已删源文件历史记录 (%s)", shortcutLabel(runtime.GOOS, "R", true)), d.scanning, pal) {
 				d.TriggerScan(true)
 			}
 

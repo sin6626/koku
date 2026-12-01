@@ -245,7 +245,7 @@ func (s *Store) querySummary(ctx context.Context, where string, args []any) (mod
 		}
 		prov := model.Provider(provStr)
 		tot := inp + out + cr + cw
-		saved := s.prices.CacheSavedUSD(modelName, cr)
+		saved := s.Pricing().CacheSavedUSD(modelName, cr)
 
 		ps := sum.ByProvider[prov]
 		ps.Provider = prov
