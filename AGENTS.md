@@ -1,6 +1,6 @@
 # Koku — Agent 协作与工程规范
 
-本仓库为 Sin 的个人开源项目 **Koku**（轻量零后台常驻的 macOS 本地 AI Token 用量统计 App），由 **久遠真** 统筹推进。
+本仓库为 Sin 的个人开源项目 **Koku**（轻量零后台常驻的跨平台 macOS & Windows 本地 AI Token 用量统计 App，MIT 开源协议），由 **久遠真** 统筹推进。
 
 ## 核心产品约束
 
@@ -29,9 +29,14 @@
 - **Go 工具链**：Homebrew 安装 `go1.27.4 darwin/arm64`（`/opt/homebrew/bin/go`），满足 `github.com/egoist/mygo@v0.10.0`（声明 `go 1.27.3`）要求。
 - **核心依赖**：`github.com/egoist/mygo v0.10.0`（纯 Go `purego` 调 Metal / AppKit）+ `modernc.org/sqlite v1.63.0`（纯 Go SQLite），全程保持 `CGO_ENABLED=0`。
 - **打包与 CI**：
-  - 本地零 Xcode 打包：`bash ./scripts/build-macos.sh`（或 `make app` / `make zip`），输出 `dist/Koku.app`（`CGO_ENABLED=0`，`assets/icon/koku.icns` + ad-hoc `codesign`，`dist/` 已被 `.gitignore` 忽略）。
-  - GitHub Actions：`.github/workflows/ci.yml`（push/PR 自动 vet/test/build）与 `.github/workflows/release.yml`（`v*` tag / 手动触发自动构建 `arm64`/`amd64` `.zip` + `.dmg` 并发布 Release）。
-- **用户偏好持久化**：`~/Library/Application Support/com.sin6626.koku/preferences.json`（`internal/config`，默认 `theme_mode: "system"`）。
+  - macOS 本地零 Xcode 打包：`bash ./scripts/build-macos.sh`（或 `make app` / `make zip`），输出 `dist/Koku.app`（`CGO_ENABLED=0`，`assets/icon/koku.icns` + ad-hoc `codesign`，`dist/` 已被 `.gitignore` 忽略）。
+  - Windows 零 CGO 打包：`scripts/build-windows.sh` / `scripts/build-windows.ps1`（或 `make win` / `make zip-windows`），通过纯 Go `scripts/gen_winres.go` 将 `assets/icon/koku.ico` + PerMonitorV2 DPI 清单 + 版本信息写入临时 `.syso` 并以 `-ldflags "-s -w -H=windowsgui"` 编译无黑框控制台的 `dist/Koku.exe`。
+  - GitHub Actions：`.github/workflows/ci.yml`（`macos-latest` + `windows-latest` 双平台矩阵自动 vet/test/build）与 `.github/workflows/release.yml`（`v*` tag / 手动触发自动构建 macOS `arm64`/`amd64` `.zip` + `.dmg` 与 Windows `amd64`/`arm64` `.zip`，统一生成 `SHA256SUMS.txt` 发布 Release）。
+- **跨平台缓存与偏好路径**：
+  - SQLite 缓存：macOS 保持 `~/Library/Caches/com.sin6626.koku/koku.sqlite` 不变；Windows 使用 `os.UserCacheDir()`（`%LocalAppData%\Koku\koku.sqlite`）。
+  - 用户偏好持久化（`internal/config`，默认 `theme_mode: "system"`）：macOS 保持 `~/Library/Application Support/com.sin6626.koku/preferences.json` 不变；Windows 使用 `os.UserConfigDir()`（`%AppData%\Koku\preferences.json`）。
+  - 文件唯一标识（`internal/store`）：非 Windows 使用 `fileid_unix.go`（`syscall.Stat_t.Ino`），Windows 使用纯标准库 `fileid_windows.go`（`CreateFile` + `GetFileInformationByHandle` 的 `FileIndexHigh/Low`，零 CGO）。
+  - 日志源环境变量覆盖：`DefaultSourcePaths()` 支持 `CLAUDE_CONFIG_DIR` 与 `CODEX_HOME`。
 - **零后台与主题 API**：
   - 零后台：注册 `mygo.App.OnWindowAllClosed(func() { mygo.App.Quit() })` 确保关窗即彻底退出。
   - 双主题：`mygo.Theme.SetSource(mygo.ThemeSystem | mygo.ThemeLight | mygo.ThemeDark)` + `mygo.Theme.IsDark()` + `ui.Context.SetTheme(...)`。
@@ -48,6 +53,8 @@
 
 - `assets/icon/koku-icon-1024.png`：方案 D 定稿 1024×1024 PNG 应用图标。
 - `assets/icon/koku.icns`：macOS 标准多分辨率 `.icns` 图标。
+- `assets/icon/koku.ico`：Windows 标准多分辨率 `.ico` 图标（16/32/48/64/128/256px）。
+- `LICENSE`：标准 MIT 开源协议（Copyright (c) 2026 sin6626）。
 - `docs/`：产品架构与交互设计文档。
 
 ## 维护要求

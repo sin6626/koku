@@ -7,8 +7,16 @@ on:
 
 jobs:
   test:
-    name: Vet, Test & Build (macOS)
-    runs-on: macos-latest
+    name: Vet, Test & Build (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            label: macOS
+          - os: windows-latest
+            label: Windows
     env:
       CGO_ENABLED: "0"
     steps:
@@ -28,3 +36,8 @@ jobs:
 
       - name: Build
         run: go build ./...
+
+      - name: Build Windows GUI executable (with embedded icon & DPI manifest)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/build-windows.ps1 -Arch amd64

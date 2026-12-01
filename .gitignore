@@ -10,6 +10,7 @@
 *.app/
 *.dmg
 *.exe
+*.syso
 *.test
 *.out
 coverage.out

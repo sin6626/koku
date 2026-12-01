@@ -1,4 +1,4 @@
-.PHONY: test vet build check app build-macos zip
+.PHONY: test vet build check app build-macos zip win build-windows zip-windows
 
 test:
 	CGO_ENABLED=0 go test -count=1 ./...
@@ -19,3 +19,11 @@ build-macos: app
 
 zip:
 	PACKAGE_ARCHIVE=1 bash ./scripts/build-macos.sh
+
+win:
+	bash ./scripts/build-windows.sh
+
+build-windows: win
+
+zip-windows:
+	PACKAGE_ARCHIVE=1 bash ./scripts/build-windows.sh

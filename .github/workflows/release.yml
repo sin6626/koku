@@ -1,4 +1,4 @@
-name: Release macOS App
+name: Release Desktop Apps
 
 on:
   push:
@@ -7,16 +7,16 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 0.1.0)"
+        description: "Release version (e.g. 0.3.0)"
         required: false
-        default: "0.1.0"
+        default: "0.3.0"
 
 permissions:
   contents: write
 
 jobs:
   build-macos:
-    name: Build Koku.app (${{ matrix.arch }})
+    name: Build macOS (${{ matrix.arch }})
     runs-on: macos-latest
     strategy:
       fail-fast: false
@@ -37,7 +37,7 @@ jobs:
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
           else
-            echo "version=${{ github.event.inputs.version || '0.1.0' }}" >> "$GITHUB_OUTPUT"
+            echo "version=${{ github.event.inputs.version || '0.3.0' }}" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Run unit tests
@@ -62,7 +62,7 @@ jobs:
           ln -s /Applications dist/dmg-stage/Applications
           hdiutil create -volname "Koku" -srcfolder dist/dmg-stage -ov -format UDZO "dist/Koku-${VERSION}-macos-${ARCH}.dmg"
 
-      - name: Upload build artifacts
+      - name: Upload macOS build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: koku-macos-${{ matrix.arch }}
@@ -70,10 +70,54 @@ jobs:
             dist/Koku-macos-${{ matrix.arch }}.zip
             dist/Koku-*-macos-${{ matrix.arch }}.dmg
 
+  build-windows:
+    name: Build Windows (${{ matrix.arch }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Determine version
+        id: ver
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF_TYPE -eq "tag") {
+            $v = $env:GITHUB_REF_NAME -replace '^v', ''
+          } else {
+            $v = "${{ github.event.inputs.version }}"
+            if ([string]::IsNullOrWhiteSpace($v)) { $v = "0.3.0" }
+          }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Run unit tests
+        if: matrix.arch == 'amd64'
+        env:
+          CGO_ENABLED: "0"
+        run: go test -count=1 ./...
+
+      - name: Build & Package Koku.exe
+        shell: pwsh
+        run: ./scripts/build-windows.ps1 -Version "${{ steps.ver.outputs.version }}" -Arch "${{ matrix.arch }}" -PackageArchive
+
+      - name: Upload Windows build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: koku-windows-${{ matrix.arch }}
+          path: dist/Koku-*-windows-${{ matrix.arch }}.zip
+
   publish-release:
     name: Publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build-macos
+    needs: [build-macos, build-windows]
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts
