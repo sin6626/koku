@@ -27,21 +27,23 @@ const SchemaVersion = "5"
 
 // SourcePaths defines all local log roots scanned by Koku.
 type SourcePaths struct {
-	ClaudeProjectsDir         string
-	CodexSessionsDir          string
-	CodexArchivedDir          string
-	AntigravityBrainDir       string
-	AntigravityCLISummariesDB string
-	AntigravityCLIConvDir     string
-	AntigravityIDESummariesDB string
-	AntigravityIDEConvDir     string
+	ClaudeProjectsDir          string
+	CodexSessionsDir           string
+	CodexArchivedDir           string
+	AntigravityBrainDir        string
+	AntigravityCLISummariesDB  string
+	AntigravityCLIConvDir      string
+	AntigravityIDESummariesDB  string
+	AntigravityIDEConvDir      string
+	AntigravityOrcaSessionsDir string
 }
 
 // DefaultSourcePaths returns the standard local log paths for Claude Code,
-// Codex, and Antigravity under the current user's home directory, honoring
-// CLAUDE_CONFIG_DIR and CODEX_HOME environment overrides when set.
+// Codex, and Antigravity under the current user's home and config directories,
+// honoring CLAUDE_CONFIG_DIR and CODEX_HOME environment overrides when set.
 func DefaultSourcePaths() SourcePaths {
 	home, _ := os.UserHomeDir()
+	cfgDir, _ := os.UserConfigDir()
 	claudeRoot := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR"))
 	if claudeRoot == "" {
 		claudeRoot = filepath.Join(home, ".claude")
@@ -51,15 +53,26 @@ func DefaultSourcePaths() SourcePaths {
 		codexRoot = filepath.Join(home, ".codex")
 	}
 	return SourcePaths{
-		ClaudeProjectsDir:         filepath.Join(claudeRoot, "projects"),
-		CodexSessionsDir:          filepath.Join(codexRoot, "sessions"),
-		CodexArchivedDir:          filepath.Join(codexRoot, "archived_sessions"),
-		AntigravityBrainDir:       filepath.Join(home, ".gemini", "antigravity-cli", "brain"),
-		AntigravityCLISummariesDB: filepath.Join(home, ".gemini", "antigravity-cli", "conversation_summaries.db"),
-		AntigravityCLIConvDir:     filepath.Join(home, ".gemini", "antigravity-cli", "conversations"),
-		AntigravityIDESummariesDB: filepath.Join(home, ".gemini", "antigravity", "conversation_summaries.db"),
-		AntigravityIDEConvDir:     filepath.Join(home, ".gemini", "antigravity", "conversations"),
+		ClaudeProjectsDir:          filepath.Join(claudeRoot, "projects"),
+		CodexSessionsDir:           filepath.Join(codexRoot, "sessions"),
+		CodexArchivedDir:           filepath.Join(codexRoot, "archived_sessions"),
+		AntigravityBrainDir:        filepath.Join(home, ".gemini", "antigravity-cli", "brain"),
+		AntigravityCLISummariesDB:  filepath.Join(home, ".gemini", "antigravity-cli", "conversation_summaries.db"),
+		AntigravityCLIConvDir:      filepath.Join(home, ".gemini", "antigravity-cli", "conversations"),
+		AntigravityIDESummariesDB:  filepath.Join(home, ".gemini", "antigravity", "conversation_summaries.db"),
+		AntigravityIDEConvDir:      filepath.Join(home, ".gemini", "antigravity", "conversations"),
+		AntigravityOrcaSessionsDir: defaultOrcaSessionsDir(home, cfgDir),
 	}
+}
+
+func defaultOrcaSessionsDir(home, userConfigDir string) string {
+	if userConfigDir != "" {
+		return filepath.Join(userConfigDir, "orca", "agy-sessions")
+	}
+	if home == "" {
+		return ""
+	}
+	return filepath.Join(home, ".config", "orca", "agy-sessions")
 }
 
 // DefaultDBPath returns the platform-appropriate persistent SQLite ledger path:

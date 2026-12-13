@@ -63,7 +63,10 @@ func LoadWorkspaceMap(dbPaths ...string) map[string]string {
 					continue
 				}
 				proj := projectFromWorkspaceURIs(urisRaw)
-				if proj != "" {
+				if proj == "" {
+					continue
+				}
+				if existing, exists := out[convID]; !exists || existing == model.OtherProjectName || proj != model.OtherProjectName {
 					out[convID] = proj
 				}
 			}

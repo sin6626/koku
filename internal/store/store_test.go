@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/binary"
 	"math"
 	"os"
 	"path/filepath"
@@ -879,6 +880,259 @@ func TestDefaultDBPathAndSourceEnvOverrides(t *testing.T) {
 	if src.CodexArchivedDir != filepath.Join(customCodex, "archived_sessions") {
 		t.Fatalf("CodexArchivedDir = %q, want %q", src.CodexArchivedDir, filepath.Join(customCodex, "archived_sessions"))
 	}
+
+	wantOrcaSessions := ""
+	if cfgDir, err := os.UserConfigDir(); err == nil && cfgDir != "" {
+		wantOrcaSessions = filepath.Join(cfgDir, "orca", "agy-sessions")
+	}
+	if src.AntigravityOrcaSessionsDir != wantOrcaSessions {
+		t.Fatalf("AntigravityOrcaSessionsDir = %q, want %q", src.AntigravityOrcaSessionsDir, wantOrcaSessions)
+	}
+
+	if got := defaultOrcaSessionsDir("/Users/sin", "/Users/sin/Library/Application Support"); got != filepath.Join("/Users/sin/Library/Application Support", "orca", "agy-sessions") {
+		t.Fatalf("darwin orca sessions dir = %q", got)
+	}
+	if got := defaultOrcaSessionsDir(`C:\Users\sin`, `C:\Users\sin\AppData\Roaming`); got != filepath.Join(`C:\Users\sin\AppData\Roaming`, "orca", "agy-sessions") {
+		t.Fatalf("windows orca sessions dir = %q", got)
+	}
+	if got := defaultOrcaSessionsDir("/home/sin", ""); got != filepath.Join("/home/sin", ".config", "orca", "agy-sessions") {
+		t.Fatalf("fallback orca sessions dir = %q", got)
+	}
+}
+
+func TestScanAntigravityOrcaSessionsMultiDirDedupSplitAndRetention(t *testing.T) {
+	ctx := context.Background()
+	tmp := t.TempDir()
+	loc := time.FixedZone("CST", 8*3600)
+	now := time.Date(2026, 12, 13, 21, 0, 0, 0, loc)
+
+	orcaRoot := filepath.Join(tmp, "orca", "agy-sessions")
+	sess1 := filepath.Join(orcaRoot, "hash1111")
+	sess2 := filepath.Join(orcaRoot, "hash2222")
+
+	// Seed a real temporary Orca bot directory with bot.json to verify "Orca · 久遠真" attribution.
+	botDir := filepath.Join(tmp, ".orca", "bots", "kuon")
+	mustWrite(t, filepath.Join(botDir, "bot.json"), `{"name":"久遠真"}`)
+
+	// Session 1:
+	// - conv-tr1: has BOTH transcript.jsonl AND conversations/conv-tr1.db (transcript MUST win, no double counting!)
+	//   workspace points to Orca bot dir -> "Orca · 久遠真"
+	// - conv-db-only: has ONLY conversations/conv-db-only.db (must be recovered via protobuf fallback)
+	//   workspace points to Orca git worktree -> "koku"
+	botSlash := filepath.ToSlash(botDir)
+	if len(botSlash) > 0 && botSlash[0] != '/' {
+		botSlash = "/" + botSlash
+	}
+	mustCreateSummariesDB(t, filepath.Join(sess1, "conversation_summaries.db"), map[string]string{
+		"conv-tr1":     `["file://` + botSlash + `"]`,
+		"conv-db-only": `["file:///Users/sin/orca/workspaces/koku/feat-orca"]`,
+	})
+	tr1Path := filepath.Join(sess1, "brain", "conv-tr1", ".system_generated", "logs", "transcript.jsonl")
+	tr1Line1 := `{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-12T10:00:00Z","model":"gemini-4-neon-high","input_tokens":1000,"cache_read_tokens":2000,"output_tokens":500}` + "\n"
+	mustWrite(t, tr1Path, tr1Line1)
+
+	// Duplicate conv-tr1.db inside sess1 (same-session dedup) and conv-tr2.db in legacy CLI conv dir (cross-root dedup)
+	// with intentionally different token counts to prove both are skipped whenever transcript.jsonl exists in any brain root.
+	tsDec12 := time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC).Unix()
+	mustCreateConversationDB(t, filepath.Join(sess1, "conversations", "conv-tr1.db"), 1, tsDec12, "gemini-4-neon", "Gemini 4 Neon (High)", 99999, 99999, 99999, 0)
+	cliConvDir := filepath.Join(tmp, "legacy-cli-conv")
+	mustCreateConversationDB(t, filepath.Join(cliConvDir, "conv-tr2.db"), 1, tsDec12, "gemini-4-hydrogen", "Gemini 4 Hydrogen (High)", 88888, 88888, 88888, 0)
+	// Fallback-only conv-db-only.db: 400 + 100 + 500 = 1000 tokens
+	mustCreateConversationDB(t, filepath.Join(sess1, "conversations", "conv-db-only.db"), 2, tsDec12+60, "gemini-4-neon", "Gemini 4 Neon (High)", 400, 100, 500, 50)
+
+	// Session 2:
+	// - conv-tr2: transcript.jsonl mapped to "plate", plus an empty summary for conv-tr1 to prove empty URI never clobbers real project.
+	mustCreateSummariesDB(t, filepath.Join(sess2, "conversation_summaries.db"), map[string]string{
+		"conv-tr1": ``,
+		"conv-tr2": `["file:///Users/sin/Documents/Project/PlateCompany/plate"]`,
+	})
+	tr2Path := filepath.Join(sess2, "brain", "conv-tr2", ".system_generated", "logs", "transcript.jsonl")
+	tr2Line1 := `{"step_index":1,"type":"PLANNER_RESPONSE","created_at":"2026-12-13T08:00:00Z","model":"gemini-4-hydrogen-high","input_tokens":300,"cache_read_tokens":600,"output_tokens":100}` + "\n"
+	mustWrite(t, tr2Path, tr2Line1)
+
+	// Also verify missing Orca root degrades gracefully before pointing at orcaRoot.
+	missingSrc := SourcePaths{
+		AntigravityOrcaSessionsDir: filepath.Join(tmp, "does-not-exist", "agy-sessions"),
+	}
+	missingStore, err := Open(Options{DBPath: filepath.Join(tmp, "missing.sqlite"), Sources: &missingSrc, Location: loc})
+	if err != nil {
+		t.Fatalf("Open missing orca dir: %v", err)
+	}
+	if meta, err := missingStore.ScanIncremental(ctx); err != nil || meta.TotalEvents != 0 {
+		missingStore.Close()
+		t.Fatalf("missing orca dir scan failed: meta=%+v err=%v", meta, err)
+	}
+	missingStore.Close()
+
+	// Also put a stray regular file under orcaRoot to ensure non-dir entries are ignored.
+	mustWrite(t, filepath.Join(orcaRoot, "README.txt"), "ignore me")
+
+	sources := SourcePaths{
+		AntigravityCLIConvDir:      cliConvDir,
+		AntigravityOrcaSessionsDir: orcaRoot,
+	}
+	st, err := Open(Options{
+		DBPath:   filepath.Join(tmp, "ledger", "koku.sqlite"),
+		Sources:  &sources,
+		Location: loc,
+	})
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer st.Close()
+
+	// 1. Initial scan across both session directories:
+	//    tr1 (3500) + conv-db-only (1000) + tr2 (1000) = 5500 tokens, 3 events, 3 files scanned (conv-tr1.db skipped!).
+	m1, err := st.ScanIncremental(ctx)
+	if err != nil {
+		t.Fatalf("ScanIncremental #1: %v", err)
+	}
+	if m1.FilesScanned != 3 || m1.FilesUpdated != 3 || m1.TotalEvents != 3 {
+		t.Fatalf("unexpected scan #1 meta: %+v", m1)
+	}
+
+	data1, err := st.Query(ctx, model.QueryFilter{Range: model.RangeAll, Now: now})
+	if err != nil {
+		t.Fatalf("Query #1: %v", err)
+	}
+	if data1.Summary.TotalTokens != 5500 || data1.Summary.EventCount != 3 {
+		t.Fatalf("scan #1 summary = %+v, want 5500 tokens and 3 events", data1.Summary)
+	}
+	byProj := make(map[string]int64)
+	for _, p := range data1.Projects {
+		byProj[p.ProjectName] = p.TotalTokens
+	}
+	if byProj["Orca · 久遠真"] != 3500 || byProj["koku"] != 1000 || byProj["plate"] != 1000 {
+		t.Fatalf("unexpected project attribution: %+v", byProj)
+	}
+
+	// 2. Second scan with 0 changes -> all 3 files skipped without re-parsing.
+	m2, err := st.ScanIncremental(ctx)
+	if err != nil {
+		t.Fatalf("ScanIncremental #2: %v", err)
+	}
+	if m2.FilesSkipped != 3 || m2.FilesUpdated != 0 {
+		t.Fatalf("expected 3 skipped on noop scan, got %+v", m2)
+	}
+
+	// 3. Split-append with deliberate mid-line cut on tr2Path.
+	tr2Line2 := `{"step_index":2,"type":"PLANNER_RESPONSE","created_at":"2026-12-13T09:00:00Z","model":"gemini-4-hydrogen-high","input_tokens":200,"cache_read_tokens":200,"output_tokens":100}` + "\n"
+	mustAppend(t, tr2Path, tr2Line2[:42])
+	m3, err := st.ScanIncremental(ctx)
+	if err != nil {
+		t.Fatalf("ScanIncremental partial: %v", err)
+	}
+	if m3.TotalEvents != 3 {
+		t.Fatalf("partial line must not emit event; total=%d", m3.TotalEvents)
+	}
+
+	mustAppend(t, tr2Path, tr2Line2[42:])
+	m4, err := st.ScanIncremental(ctx)
+	if err != nil {
+		t.Fatalf("ScanIncremental completed append: %v", err)
+	}
+	if m4.TotalEvents != 4 {
+		t.Fatalf("completed append must emit 1 event; total=%d", m4.TotalEvents)
+	}
+	data4, err := st.Query(ctx, model.QueryFilter{Range: model.RangeAll, Now: now})
+	if err != nil {
+		t.Fatalf("Query after append: %v", err)
+	}
+	// 5500 + 500 = 6000
+	if data4.Summary.TotalTokens != 6000 {
+		t.Fatalf("after split-append total = %d, want 6000", data4.Summary.TotalTokens)
+	}
+
+	// 4. Delete entire session 1 directory and run ForceFullRescan:
+	//    session 1's historical events (conv-tr1: 3500, conv-db-only: 1000) MUST be preserved,
+	//    while session 2 is re-parsed cleanly -> total stays 6000 with 4 events.
+	if err := os.RemoveAll(sess1); err != nil {
+		t.Fatal(err)
+	}
+	mFull, err := st.ForceFullRescan(ctx)
+	if err != nil {
+		t.Fatalf("ForceFullRescan after deleting session 1: %v", err)
+	}
+	if mFull.FilesScanned != 1 || mFull.TotalEvents != 4 {
+		t.Fatalf("unexpected ForceFullRescan meta after deleting sess1: %+v", mFull)
+	}
+	dataFull, err := st.Query(ctx, model.QueryFilter{Range: model.RangeAll, Now: now})
+	if err != nil {
+		t.Fatalf("Query after ForceFullRescan: %v", err)
+	}
+	if dataFull.Summary.TotalTokens != 6000 || dataFull.Summary.EventCount != 4 {
+		t.Fatalf("ForceFullRescan lost deleted session history: total=%d events=%d, want 6000 and 4",
+			dataFull.Summary.TotalTokens, dataFull.Summary.EventCount)
+	}
+}
+
+func mustCreateSummariesDB(t *testing.T, dbPath string, entries map[string]string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, workspace_uris TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	for cid, uris := range entries {
+		if _, err := db.Exec(`INSERT INTO conversation_summaries VALUES (?, ?)`, cid, uris); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func mustCreateConversationDB(t *testing.T, dbPath string, stepIdx int64, tsSec int64, modelBase, modelDisplay string, inp, outTok, cacheRead, thinking uint64) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(dbPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`
+		CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, metadata BLOB);
+		CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+	`); err != nil {
+		t.Fatal(err)
+	}
+
+	tsBlob := appendTestVarint(nil, 1, uint64(tsSec))
+	usageBlob := appendTestVarint(nil, 2, inp)
+	usageBlob = appendTestVarint(usageBlob, 3, outTok)
+	usageBlob = appendTestVarint(usageBlob, 5, cacheRead)
+	usageBlob = appendTestVarint(usageBlob, 9, thinking)
+	stepMeta := appendTestBytes(nil, 1, tsBlob)
+	stepMeta = appendTestBytes(stepMeta, 9, usageBlob)
+	stepMeta = appendTestBytes(stepMeta, 20, appendTestVarint(nil, 3, 0))
+
+	inner := appendTestBytes(nil, 19, []byte(modelBase))
+	inner = appendTestBytes(inner, 21, []byte(modelDisplay))
+	genBlob := appendTestBytes(nil, 1, inner)
+
+	if _, err := db.Exec(`INSERT INTO gen_metadata(idx, data) VALUES(0, ?)`, genBlob); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO steps(idx, step_type, metadata) VALUES(?, 15, ?)`, stepIdx, stepMeta); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func appendTestVarint(b []byte, fieldNum, val uint64) []byte {
+	b = binary.AppendUvarint(b, (fieldNum<<3)|0)
+	return binary.AppendUvarint(b, val)
+}
+
+func appendTestBytes(b []byte, fieldNum uint64, payload []byte) []byte {
+	b = binary.AppendUvarint(b, (fieldNum<<3)|2)
+	b = binary.AppendUvarint(b, uint64(len(payload)))
+	return append(b, payload...)
 }
 
 func mustWrite(t *testing.T, path, content string) {

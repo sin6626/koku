@@ -121,18 +121,21 @@ func verifySplitAppendConsistency(ctx context.Context, tmpRoot string) error {
 	claudeFiles, _ := filepath.Glob(filepath.Join(defaults.ClaudeProjectsDir, "*", "*.jsonl"))
 	codexFiles := pickLargestFiles(defaults.CodexSessionsDir, 5)
 	agFiles, _ := filepath.Glob(filepath.Join(defaults.AntigravityBrainDir, "*", ".system_generated", "logs", "transcript.jsonl"))
+	orcaAGFiles, _ := filepath.Glob(filepath.Join(defaults.AntigravityOrcaSessionsDir, "*", "brain", "*", ".system_generated", "logs", "transcript.jsonl"))
 
 	claudeSample := pickTopNBySize(claudeFiles, 5)
-	agSample := pickTopNBySize(agFiles, 5)
+	agSample := pickTopNBySize(agFiles, 3)
+	orcaAGSample := pickTopNBySize(orcaAGFiles, 3)
 
 	sandbox := filepath.Join(tmpRoot, "sandbox")
 	src := store.SourcePaths{
-		ClaudeProjectsDir:         filepath.Join(sandbox, "claude"),
-		CodexSessionsDir:          filepath.Join(sandbox, "codex"),
-		CodexArchivedDir:          filepath.Join(sandbox, "codex-archived"),
-		AntigravityBrainDir:       filepath.Join(sandbox, "ag-brain"),
-		AntigravityCLISummariesDB: defaults.AntigravityCLISummariesDB,
-		AntigravityIDESummariesDB: defaults.AntigravityIDESummariesDB,
+		ClaudeProjectsDir:          filepath.Join(sandbox, "claude"),
+		CodexSessionsDir:           filepath.Join(sandbox, "codex"),
+		CodexArchivedDir:           filepath.Join(sandbox, "codex-archived"),
+		AntigravityBrainDir:        filepath.Join(sandbox, "ag-brain"),
+		AntigravityCLISummariesDB:  defaults.AntigravityCLISummariesDB,
+		AntigravityIDESummariesDB:  defaults.AntigravityIDESummariesDB,
+		AntigravityOrcaSessionsDir: filepath.Join(sandbox, "orca-agy-sessions"),
 	}
 
 	type stagedFile struct {
@@ -167,6 +170,15 @@ func verifySplitAppendConsistency(ctx context.Context, tmpRoot string) error {
 	for _, f := range agSample {
 		convID := filepath.Base(filepath.Dir(filepath.Dir(filepath.Dir(f))))
 		if err := stage(f, filepath.Join(src.AntigravityBrainDir, convID, ".system_generated", "logs", "transcript.jsonl")); err != nil {
+			return err
+		}
+	}
+	for _, f := range orcaAGSample {
+		convDir := filepath.Dir(filepath.Dir(filepath.Dir(f)))
+		convID := filepath.Base(convDir)
+		sessHash := filepath.Base(filepath.Dir(filepath.Dir(convDir)))
+		dst := filepath.Join(src.AntigravityOrcaSessionsDir, sessHash, "brain", convID, ".system_generated", "logs", "transcript.jsonl")
+		if err := stage(f, dst); err != nil {
 			return err
 		}
 	}

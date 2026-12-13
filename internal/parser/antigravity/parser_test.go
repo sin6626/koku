@@ -33,6 +33,25 @@ func TestParseTranscriptAndWorkspaceMap(t *testing.T) {
 		t.Fatalf("workspace map conv-abc = %q, want koku", ws["conv-abc"])
 	}
 
+	// A second DB with an empty workspace_uris for the same conv-abc must not clobber "koku".
+	emptyDBPath := filepath.Join(tmp, "conversation_summaries_empty.db")
+	db2, err := sql.Open("sqlite", emptyDBPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db2.Exec(`CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, workspace_uris TEXT NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db2.Exec(`INSERT INTO conversation_summaries VALUES ('conv-abc', '')`); err != nil {
+		t.Fatal(err)
+	}
+	db2.Close()
+
+	wsMerged := LoadWorkspaceMap(sumDBPath, emptyDBPath)
+	if wsMerged["conv-abc"] != "koku" {
+		t.Fatalf("merged workspace map conv-abc = %q, want koku", wsMerged["conv-abc"])
+	}
+
 	// Create transcript.jsonl at brain/conv-abc/.system_generated/logs/transcript.jsonl
 	trPath := filepath.Join(tmp, "brain", "conv-abc", ".system_generated", "logs", "transcript.jsonl")
 	if err := os.MkdirAll(filepath.Dir(trPath), 0o755); err != nil {

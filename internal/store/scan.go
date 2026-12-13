@@ -247,27 +247,55 @@ func (s *Store) scanCodex(ctx context.Context, prev map[string]fileStateRow, pri
 func (s *Store) scanAntigravity(ctx context.Context, prev map[string]fileStateRow, prices *pricing.Table) providerScanOutcome {
 	var out providerScanOutcome
 
-	workspaces := antigravity.LoadWorkspaceMap(
+	orcaSessionDirs := collectSubdirs(s.sources.AntigravityOrcaSessionsDir)
+
+	summaryDBs := make([]string, 0, 2+len(orcaSessionDirs))
+	summaryDBs = append(summaryDBs,
 		s.sources.AntigravityIDESummariesDB,
 		s.sources.AntigravityCLISummariesDB,
 	)
+	brainDirs := make([]string, 0, 1+len(orcaSessionDirs))
+	if s.sources.AntigravityBrainDir != "" {
+		brainDirs = append(brainDirs, s.sources.AntigravityBrainDir)
+	}
+	convDirs := make([]string, 0, 2+len(orcaSessionDirs))
+	convDirs = append(convDirs,
+		s.sources.AntigravityCLIConvDir,
+		s.sources.AntigravityIDEConvDir,
+	)
+	for _, sessDir := range orcaSessionDirs {
+		summaryDBs = append(summaryDBs, filepath.Join(sessDir, "conversation_summaries.db"))
+		brainDirs = append(brainDirs, filepath.Join(sessDir, "brain"))
+		convDirs = append(convDirs, filepath.Join(sessDir, "conversations"))
+	}
+
+	var (
+		workspaces       map[string]string
+		workspacesLoaded bool
+	)
+	getWorkspaces := func() map[string]string {
+		if !workspacesLoaded {
+			workspaces = antigravity.LoadWorkspaceMap(summaryDBs...)
+			workspacesLoaded = true
+		}
+		return workspaces
+	}
 
 	// 1. Primary source: transcript.jsonl under brain/*/.system_generated/logs/
+	//    across ~/.gemini/antigravity-cli/brain and Orca agy-sessions/*/brain.
 	transcriptConvIDs := make(map[string]struct{})
-	if s.sources.AntigravityBrainDir != "" {
-		pattern := filepath.Join(s.sources.AntigravityBrainDir, "*", ".system_generated", "logs", "transcript.jsonl")
-		files, _ := filepath.Glob(pattern)
-		for _, path := range files {
+	for _, brainDir := range brainDirs {
+		for _, convDir := range collectSubdirs(brainDir) {
 			if ctx.Err() != nil {
 				return out
 			}
-			convID := antigravity.ConversationIDFromTranscript(path)
-			transcriptConvIDs[convID] = struct{}{}
-
+			path := filepath.Join(convDir, ".system_generated", "logs", "transcript.jsonl")
 			st, ok := statFile(path)
 			if !ok {
 				continue
 			}
+			convID := antigravity.ConversationIDFromTranscript(path)
+			transcriptConvIDs[convID] = struct{}{}
 			out.filesScanned++
 
 			old, hasOld := prev[path]
@@ -284,7 +312,7 @@ func (s *Store) scanAntigravity(ctx context.Context, prev map[string]fileStateRo
 				reset = true
 			}
 
-			res, err := antigravity.ParseTranscriptFile(path, offset, workspaces, prices)
+			res, err := antigravity.ParseTranscriptFile(path, offset, getWorkspaces(), prices)
 			if err != nil {
 				continue
 			}
@@ -301,18 +329,24 @@ func (s *Store) scanAntigravity(ctx context.Context, prev map[string]fileStateRo
 	}
 
 	// 2. Fallback source: conversations/*.db for sessions lacking transcript.jsonl
-	//    (older CLI sessions and Antigravity IDE sessions).
-	dbDirs := []string{s.sources.AntigravityCLIConvDir, s.sources.AntigravityIDEConvDir}
-	for _, dir := range dbDirs {
+	//    (older CLI sessions, Antigravity IDE sessions, and Orca isolated sessions).
+	for _, dir := range convDirs {
 		if dir == "" {
 			continue
 		}
-		dbFiles, _ := filepath.Glob(filepath.Join(dir, "*.db"))
-		for _, dbPath := range dbFiles {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
 			if ctx.Err() != nil {
 				return out
 			}
-			convID := strings.TrimSuffix(filepath.Base(dbPath), filepath.Ext(dbPath))
+			if entry.IsDir() || filepath.Ext(entry.Name()) != ".db" {
+				continue
+			}
+			dbPath := filepath.Join(dir, entry.Name())
+			convID := strings.TrimSuffix(entry.Name(), ".db")
 			if _, covered := transcriptConvIDs[convID]; covered {
 				continue
 			}
@@ -329,7 +363,7 @@ func (s *Store) scanAntigravity(ctx context.Context, prev map[string]fileStateRo
 				continue
 			}
 
-			events, err := antigravity.ParseConversationDB(dbPath, workspaces, prices)
+			events, err := antigravity.ParseConversationDB(dbPath, getWorkspaces(), prices)
 			if err != nil {
 				continue
 			}
@@ -346,6 +380,30 @@ func (s *Store) scanAntigravity(ctx context.Context, prev map[string]fileStateRo
 	}
 
 	return out
+}
+
+func collectSubdirs(root string) []string {
+	if root == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return nil
+	}
+	dirs := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		p := filepath.Join(root, entry.Name())
+		if entry.IsDir() {
+			dirs = append(dirs, p)
+			continue
+		}
+		if entry.Type()&fs.ModeSymlink != 0 {
+			if info, err := os.Stat(p); err == nil && info.IsDir() {
+				dirs = append(dirs, p)
+			}
+		}
+	}
+	return dirs
 }
 
 func (s *Store) commitScan(ctx context.Context, outcomes []providerScanOutcome, forceFull bool, prices *pricing.Table, started time.Time) (model.ScanMeta, error) {

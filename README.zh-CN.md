@@ -54,7 +54,7 @@
 
 ## 工作原理
 
-1. **只读三家本地落盘日志**：Claude Code、Codex 与 Antigravity 为了支持会话历史与 `--resume`，会在用户家目录（`os.UserHomeDir()`）下保存每轮模型调用的 `usage` 计数。Koku 直接以只读模式读取这些默认目录（支持 `CLAUDE_CONFIG_DIR` 与 `CODEX_HOME` 环境变量覆盖）。
+1. **只读三家本地落盘日志**：Claude Code、Codex 与 Antigravity 为了支持会话历史与 `--resume`，会在用户家目录（`os.UserHomeDir()`）及 Orca 隔离会话目录（`os.UserConfigDir()/orca/agy-sessions/`）下保存每轮模型调用的 `usage` 计数。Koku 直接以只读模式读取这些默认目录（支持 `CLAUDE_CONFIG_DIR` 与 `CODEX_HOME` 环境变量覆盖）。
 2. **清洗与去重**：针对三家不同格式做精确归一化——合并 Claude 流式与分叉重复记录、对 Codex `total_token_usage` 取正向差值并从原始 `input_tokens` 扣除已包含的 `cached_input_tokens`、对缺失 `transcript.jsonl` 的 Antigravity `.db` 使用纯 Go Protobuf 只读快照补解。
 3. **持久化账本与等价折算**：归一化事件写入持久化应用数据目录中的 SQLite 账本（纯 Go `modernc.org/sqlite`，旧版本存放在缓存目录的数据库会在首次启动时自动无损迁移，且不删除旧文件），自动将 macOS 与 Windows 的 Git worktree 及 Orca bot 目录归并为清晰的项目名，并按内置官方公开单价折算等价 API 账单（USD）与缓存节省金额。清理磁盘上的历史 `.jsonl` 日志后，Koku 仍会永久保留已统计的历史记录。
 4. **原生 GPU 渲染**：通过 **[MyGo](https://github.com/egoist/mygo)** 在 macOS（Metal）与 Windows（Direct3D）原生绘制界面，注册 `OnWindowAllClosed` 实现关窗即彻底退出。
@@ -67,7 +67,7 @@
 | --- | --- | --- |
 | **Claude Code** | `~/.claude/projects/**/*.jsonl`（或 `$CLAUDE_CONFIG_DIR/projects`，含主会话与 `subagents/*.jsonl`） | 通过 `claude:<session_id>:<message.id>` 执行 `UPSERT` 防重 |
 | **Codex** | `~/.codex/sessions/**/*.jsonl`、`~/.codex/archived_sessions/**/*.jsonl`（或 `$CODEX_HOME`） | 基于 `total_token_usage` 正向差值记账，自动扣除 `cached_input_tokens`，归档迁移不重算 |
-| **Antigravity** | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl` + 兜底 `conversations/*.db`（CLI & IDE） | 纯 Go Protobuf 解码缺失 `transcript.jsonl` 的 `.db` 会话；活跃 WAL 库通过只读快照读取，不锁主程序 |
+| **Antigravity** | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`、Orca 隔离会话目录（macOS `~/Library/Application Support/orca/agy-sessions/*/`、Windows `%AppData%\orca\agy-sessions\*\`）+ 兜底 `conversations/*.db`（CLI / IDE / Orca） | 纯 Go Protobuf 解码缺失 `transcript.jsonl` 的 `.db` 会话；活跃 WAL 库通过只读快照读取，不锁主程序；跨目录按 `convID` 防重 |
 
 - Git worktree（如 `~/orca/workspaces/<repo>/<branch>`、`<repo>/.claude/worktrees/<wt>` 及 Windows 路径 `C:\Users\<user>\orca\workspaces\<repo>\<branch>`）会自动归并回主仓库名称。
 - 本地持久化 SQLite 账本路径（首次启动时自动从旧版 `Caches` / `%LocalAppData%` 路径无损迁移，且保留原文件）：

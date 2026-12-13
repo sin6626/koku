@@ -54,7 +54,7 @@
 
 ## How It Works
 
-1. **Read official local logs**: Claude Code, Codex, and Antigravity persist per-turn model `usage` counters locally to support session history and `--resume`. Koku reads those default directories under `os.UserHomeDir()` (honoring `CLAUDE_CONFIG_DIR` and `CODEX_HOME` when set) in read-only mode.
+1. **Read official local logs**: Claude Code, Codex, and Antigravity persist per-turn model `usage` counters locally to support session history and `--resume`. Koku reads those default directories under `os.UserHomeDir()` (honoring `CLAUDE_CONFIG_DIR` and `CODEX_HOME` when set) plus Orca-isolated Antigravity session directories under `os.UserConfigDir()/orca/agy-sessions/` in read-only mode.
 2. **Clean & deduplicate**: Normalizes provider-specific quirks—collapsing Claude streaming/forked duplicates, computing positive deltas and subtracting `cached_input_tokens` from raw Codex `input_tokens`, and decoding Antigravity `.db` protobuf `gen_metadata` via read-only snapshots whenever `transcript.jsonl` is absent.
 3. **Persistent ledger & pricing**: Stores normalized events in the persistent application data directory using pure-Go `modernc.org/sqlite` (automatically migrating any pre-v5 cache database without deleting the old file), maps Git worktrees and Orca bot workspaces (both POSIX and Windows paths) to clean project names, and estimates equivalent API cost (USD) and cache savings from built-in official rates. Deleting old session `.jsonl` files to free disk space never erases recorded history—even after a forced full rescan or schema upgrade.
 4. **Native GPU rendering**: Renders natively on macOS (Metal) and Windows (Direct3D) via [MyGo](https://github.com/egoist/mygo) and exits cleanly on `OnWindowAllClosed`.
@@ -67,7 +67,7 @@
 | --- | --- | --- |
 | **Claude Code** | `~/.claude/projects/**/*.jsonl` (or `$CLAUDE_CONFIG_DIR/projects`, main sessions + `subagents/*.jsonl`) | Deduplicated via `claude:<session_id>:<message.id>` `UPSERT` |
 | **Codex** | `~/.codex/sessions/**/*.jsonl`, `~/.codex/archived_sessions/**/*.jsonl` (or `$CODEX_HOME`) | Positive delta from `total_token_usage`; subtracts `cached_input_tokens` from raw `input_tokens`; archive-safe |
-| **Antigravity** | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl` + fallback `conversations/*.db` (CLI & IDE) | Pure-Go protobuf decoding for `.db` sessions lacking `transcript.jsonl`; strict read-only snapshot for active WAL |
+| **Antigravity** | `~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`, Orca isolated sessions (`~/Library/Application Support/orca/agy-sessions/*/` on macOS, `%AppData%\orca\agy-sessions\*\` on Windows), + fallback `conversations/*.db` (CLI, IDE & Orca) | Pure-Go protobuf decoding for `.db` sessions lacking `transcript.jsonl`; strict read-only snapshot for active WAL; cross-directory `convID` deduplication |
 
 - Git worktrees (`~/orca/workspaces/<repo>/<branch>`, `<repo>/.claude/worktrees/<wt>`, Windows `C:\Users\<user>\orca\workspaces\<repo>\<branch>`) automatically collapse to their main repository name.
 - Persistent local SQLite ledger (automatically migrated on first launch from legacy `Caches` / `%LocalAppData%` paths):
